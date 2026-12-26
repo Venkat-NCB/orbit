@@ -16,7 +16,8 @@ export interface TaskView { phase: 'still' | 'live' | 'done'; named: string | nu
 export const LABELS: readonly string[] = ['Music', 'Lights', 'Notes', 'Door', 'Lamp', 'Rest'];
 
 export const PROMPTS = 10;
-const STILL_MS = 2000;
+/** Dots stand still this long before each prompt. */
+export const STILL_MS = 2000;
 export const ANSWER_MS = 10000;
 export const IDLE_MS = { read: 120000, look: 60000, head: 120000 };
 
@@ -52,7 +53,8 @@ function seeded(seed: number): () => number {
   };
 }
 
-export function createTaskRun(plan: TaskPlan, startedAt: number) {
+/** `stillMs` is for shortened synthetic runs only. */
+export function createTaskRun(plan: TaskPlan, startedAt: number, stillMs = STILL_MS) {
   const press = plan.kind === 'press';
   const liveMs = press ? ANSWER_MS : plan.lengthMs;
   const rows: TrialRow[] = [];
@@ -61,7 +63,7 @@ export function createTaskRun(plan: TaskPlan, startedAt: number) {
   let done = false;
   let shown: TaskView | undefined;
 
-  const liveFrom = () => stillFrom + STILL_MS;
+  const liveFrom = () => stillFrom + stillMs;
   const number = () => (press ? Math.min(index + 1, plan.prompts.length) : 0);
   const named = () => plan.prompts[index] ?? null;
 

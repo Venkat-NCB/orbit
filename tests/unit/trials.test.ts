@@ -214,3 +214,11 @@ describe('idle tasks', () => {
     expect(summarise(rows, planTask('read', 4, 1))).toMatchObject({ interrupted: true, passes: null });
   });
 });
+
+test('a shortened still period moves the prompts and nothing else', () => {
+  const run = createTaskRun(planTask('press', 4, 1), 0, 300);
+  expect(run.tick(299).phase).toBe('still');
+  expect(run.tick(300).phase).toBe('live');
+  expect(run.tick(10300).prompt).toBe(1);
+  expect(run.tick(10301).prompt).toBe(2);
+});

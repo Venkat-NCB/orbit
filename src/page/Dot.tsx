@@ -3,7 +3,7 @@ import type { Target } from '../engine/types.ts';
 
 const DOT = 10;
 /** Room outside the orbit for the dot. */
-const EDGE = DOT + 2;
+export const ORBIT_EDGE = DOT + 2;
 const LABEL_RING = 0.7;
 const TICK_MS = 600;
 
@@ -59,7 +59,7 @@ export function Dot({ target, label, evidence, pressed, closeCall, ring, onPress
     return () => animation.cancel();
   }, [startAngle, direction, lapMs, startTime]);
 
-  const size = 2 * (radius + EDGE);
+  const size = 2 * (radius + ORBIT_EDGE);
   const box = { width: size, height: size, viewBox: `${-size / 2} ${-size / 2} ${size} ${size}`, 'aria-hidden': true };
   const share = closed ? 1 : evidence;
   // On the orbit the arc is drawn in the dot's own turning picture, so it trails the dot without redrawing.
