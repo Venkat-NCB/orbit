@@ -1,6 +1,7 @@
 import { eyeFileUrl, type EyeFile } from './eyeFiles.ts';
 import type { FacePoints } from './eyeSignal.ts';
 import type { FromWorker, ToWorker } from './eyeWorker.ts';
+import { hasWebgl2 } from './webgl2.ts';
 
 export type ModelStatus =
   | { kind: 'loading'; share: number }
@@ -50,7 +51,7 @@ const SIMD_PROBE = new Uint8Array([
 ]);
 
 function missingFeature(): 'no-webgl2' | 'no-simd' | null {
-  if (typeof OffscreenCanvas === 'undefined' || !new OffscreenCanvas(1, 1).getContext('webgl2')) return 'no-webgl2';
+  if (!hasWebgl2()) return 'no-webgl2';
   return WebAssembly.validate(SIMD_PROBE) ? null : 'no-simd';
 }
 
@@ -80,8 +81,8 @@ async function download(onShare: (share: number) => void, signal: AbortSignal): 
   return { wasm: wasm.buffer, model };
 }
 
-/** `onBroke` hears of failures that no waiting call would see. */
-type StartRunner = (bytes: Bytes, onBroke: (error: Error) => void) => Runner;
+/** `onBroke` hears of failures that no waiting call would see, and whether another try would be no use. */
+type StartRunner = (bytes: Bytes, onBroke: (error: Error, hopeless?: boolean) => void) => Runner;
 
 const runInWorker: StartRunner = (bytes, onBroke) => {
   const worker = new Worker(new URL('./eyeWorker.ts', import.meta.url), { type: 'module' });
@@ -95,6 +96,7 @@ const runInWorker: StartRunner = (bytes, onBroke) => {
   worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
     if (data.kind === 'loaded') load();
     else if (data.kind === 'faces') answer?.resolve(data.faces);
+    else if (data.kind === 'no-webgl2') onBroke(new Error('no WebGL 2 in the worker'), true);
     else broke(data.message);
   };
   worker.onerror = (event) => broke(event.message || 'the worker could not start');
@@ -172,7 +174,7 @@ export function startEyeModel(
     attempt = mine;
     const run = path === 'worker' ? runInWorker : runOnPage;
     try {
-      mine.runner = run(bytes, (error) => broke(mine, error));
+      mine.runner = run(bytes, (error, hopeless) => broke(mine, error, hopeless));
     } catch (error) {
       return broke(mine, error);
     }
@@ -189,14 +191,14 @@ export function startEyeModel(
     runner?.end();
   }
 
-  function broke(mine: Attempt, error: unknown, tooSlow = false) {
+  function broke(mine: Attempt, error: unknown, hopeless = false) {
     if (attempt !== mine) return;
     console.error(`Orbit eye model (${mine.path}):`, error);
     end();
     if (mine.path === 'main page') return report({ kind: 'failed', reason: 'error' });
     report({ kind: 'restarting' });
     if (stopped) return;
-    start(!tooSlow && restarts++ < RESTARTS ? 'worker' : 'main page');
+    start(!hopeless && restarts++ < RESTARTS ? 'worker' : 'main page');
   }
 
   /**
@@ -218,7 +220,10 @@ export function startEyeModel(
   async function load() {
     report({ kind: 'loading', share: 0 });
     const missing = missingFeature();
-    if (missing) return report({ kind: 'failed', reason: missing });
+    if (missing) {
+      console.error(`Orbit eye model (check): ${missing}`);
+      return report({ kind: 'failed', reason: missing });
+    }
     try {
       const onShare = (share: number) => {
         if (!downloads.signal.aborted) report({ kind: 'loading', share });
