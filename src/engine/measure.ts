@@ -5,7 +5,7 @@ import type { Measurement, Path, Reading, Smoothing } from './types.ts';
 
 export type MeasureFailure = 'too-few-readings' | 'eyes-not-travelling' | 'no-clear-delay';
 
-const BLINK_OPENNESS = 0.6;
+export const BLINK_OPENNESS = 0.6;
 const BLINK_MARGIN_MS = 100;
 const MIN_REST = 20;
 const MIN_FOLLOW = 60;

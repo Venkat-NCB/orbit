@@ -15,10 +15,10 @@ export interface TaskView { phase: 'still' | 'live' | 'done'; named: string | nu
 /** In dot order. */
 export const LABELS: readonly string[] = ['Music', 'Lights', 'Notes', 'Door', 'Lamp', 'Rest'];
 
-const PROMPTS = 10;
+export const PROMPTS = 10;
 const STILL_MS = 2000;
-const ANSWER_MS = 10000;
-const IDLE_MS = { read: 120000, look: 60000, head: 120000 };
+export const ANSWER_MS = 10000;
+export const IDLE_MS = { read: 120000, look: 60000, head: 120000 };
 
 export function planTask(kind: TaskKind, dots: 2 | 4 | 6, seed: number): TaskPlan {
   const labels = LABELS.slice(0, dots);
