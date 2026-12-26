@@ -10,7 +10,7 @@ test('the worker closes every picture, also one that arrives early or cannot be 
     onmessage: async (_event: { data: object }) => {},
   };
   vi.stubGlobal('self', scope);
-  vi.stubGlobal('OffscreenCanvas', class { getContext = () => ({}); });
+  vi.stubGlobal('OffscreenCanvas', class { getContext = () => ({ getExtension: () => null }); });
   let broken = false;
   vi.doMock('../../src/sources/faceModel.ts', () => ({
     createFaceModel: async () => ({

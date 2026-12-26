@@ -28,6 +28,8 @@ export default defineConfig({
   testDir: 'tests/browser',
   outputDir: 'test-results',
   timeout: 60_000,
+  // Ends a slow run while there is time left, of the job's 20 minutes, to write and keep the report.
+  globalTimeout: process.env.CI ? 14 * 60_000 : 0,
   // The tests wait far more than they work, so they can share a machine.
   workers: 3,
   fullyParallel: true,

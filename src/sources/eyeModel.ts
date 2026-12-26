@@ -162,6 +162,8 @@ export function startEyeModel(
   let bytes: Bytes;
   let attempt: Attempt | null = null;
   let restarts = 0;
+  /** Once a worker has worked here, another is worth a try whatever the last one said. */
+  let workerWorked = false;
   let stopped = false;
   let lastT = -Infinity;
 
@@ -198,7 +200,7 @@ export function startEyeModel(
     if (mine.path === 'main page') return report({ kind: 'failed', reason: 'error' });
     report({ kind: 'restarting' });
     if (stopped) return;
-    start(!hopeless && restarts++ < RESTARTS ? 'worker' : 'main page');
+    start((workerWorked || !hopeless) && restarts++ < RESTARTS ? 'worker' : 'main page');
   }
 
   /**
@@ -258,7 +260,10 @@ export function startEyeModel(
         if (attempt !== mine) return null;
         mine.results += 1;
         if (mine.results >= SELF_TEST_RESULTS) clearTimeout(mine.timer);
-        if (mine.results === SELF_TEST_RESULTS) report({ kind: 'ready', path: mine.path });
+        if (mine.results === SELF_TEST_RESULTS) {
+          workerWorked ||= mine.path === 'worker';
+          report({ kind: 'ready', path: mine.path });
+        }
         return faces;
       } catch (error) {
         broke(mine, error);

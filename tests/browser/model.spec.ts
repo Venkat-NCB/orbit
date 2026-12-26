@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Route } from '@playwright/test';
 import { WEBGL2 } from '../../scripts/test-summary.mjs';
 import { needsEyeModel, needsModelInWorker, passFeatureCheck, PHOTO, test, webgl2Here, withFaceCamera } from './support.ts';
 
@@ -126,12 +126,15 @@ test('finds one face on the main page when the worker keeps failing', async ({ p
   expect(seen.violations).toEqual([]);
 });
 
+/** Takes WebGL 2 away from a worker, as in older versions of Safari. */
+async function withoutWebgl2(route: Route) {
+  const real = await route.fetch();
+  await route.fulfill({ response: real, body: `OffscreenCanvas.prototype.getContext = () => null;\n${await real.text()}` });
+}
+
 test('a worker without WebGL 2 sends the model to the main page at once', async ({ page, context, browserName }) => {
   await needsEyeModel(context, browserName);
-  await page.route(WORKER_SCRIPT, async (route) => {
-    const real = await route.fetch();
-    await route.fulfill({ response: real, body: `OffscreenCanvas.prototype.getContext = () => null;\n${await real.text()}` });
-  });
+  await page.route(WORKER_SCRIPT, withoutWebgl2);
   const seen = await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -190,6 +193,54 @@ for (const [what, next] of [
     expect(page.workers()).toHaveLength(1);
   });
 }
+
+test('tries another worker when one after a good one gets no WebGL 2', async ({ page, context, browserName }) => {
+  await needsModelInWorker(context, browserName);
+  await firstWorker(page, { next: 'throw new Error("stand-in failure");' });
+  let starts = 0;
+  await page.route(WORKER_SCRIPT, (route) => {
+    starts += 1;
+    return starts === 2 ? withoutWebgl2(route) : route.fallback();
+  });
+  await open(page);
+  const statuses = await page.evaluate(async (photo) => {
+    const { watchModel, facePicture } = window.orbit;
+    const { statuses, faces, untilReady } = watchModel();
+    const picture = await facePicture(photo);
+    await untilReady(picture);
+    await faces(picture);
+    await untilReady(picture);
+    return statuses.filter((s) => s.kind !== 'loading');
+  }, PHOTO);
+  expect(statuses).toEqual([
+    { kind: 'ready', path: 'worker' },
+    { kind: 'restarting' },
+    { kind: 'restarting' },
+    { kind: 'ready', path: 'worker' },
+  ]);
+});
+
+test('the check for WebGL 2 gives its own context back', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
+  await page.addInitScript(() => {
+    const real = OffscreenCanvas.prototype.getContext as (this: OffscreenCanvas, ...args: unknown[]) => unknown;
+    const contexts: WebGL2RenderingContext[] = [];
+    Object.assign(window, { contexts });
+    OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, ...args: unknown[]) {
+      const context = real.apply(this, args);
+      if (args[0] === 'webgl2') contexts.push(context as WebGL2RenderingContext);
+      return context;
+    } as typeof OffscreenCanvas.prototype.getContext;
+  });
+  await open(page);
+  const lost = await page.evaluate(async () => {
+    window.orbit.watchModel().model.stop();
+    // The browser tells of the loss a moment later.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return (window as unknown as { contexts: WebGL2RenderingContext[] }).contexts.map((c) => c.isContextLost());
+  });
+  expect(lost).toEqual([true]);
+});
 
 test('starts a fresh worker when the running one breaks between frames', async ({ page, context, browserName }) => {
   await needsModelInWorker(context, browserName);
@@ -523,8 +574,8 @@ test.describe('stopping', () => {
     expect(seen.workers).toBe(1);
   });
 
-  test('while the worker loads the model ends the worker', async ({ page }) => {
-    await passFeatureCheck(page);
+  test('while the worker loads the model ends the worker', async ({ page, context, browserName }) => {
+    await needsModelInWorker(context, browserName);
     const seen = await open(page);
     const started = page.waitForEvent('worker');
     const stopping = page.evaluate(async () => {
@@ -536,6 +587,39 @@ test.describe('stopping', () => {
     await page.evaluate(() => (window as unknown as { stopModel(): void }).stopModel());
     await noWorkerStays(page);
     expect(seen.workers).toBe(1);
+  });
+
+  test('while the main page loads the model says nothing more, and runs none of it', async ({ page }) => {
+    await passFeatureCheck(page);
+    await page.route(WORKER_SCRIPT, withoutWebgl2);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/assets/faceModel-*.js', async (route) => {
+      await held;
+      await route.continue();
+    });
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    await open(page);
+    const asked = page.waitForRequest('**/assets/faceModel-*.js');
+    await page.evaluate(() => {
+      const { model, statuses } = window.orbit.watchModel();
+      Object.assign(window, { watched: { model, statuses } });
+    });
+    await asked;
+    const statuses = (stop: boolean) =>
+      page.evaluate((stop) => {
+        const { model, statuses } = (window as unknown as { watched: ReturnType<typeof window.orbit.watchModel> }).watched;
+        if (stop) model.stop();
+        return statuses.filter((s) => s.kind !== 'loading');
+      }, stop);
+    expect(await statuses(true)).toEqual([{ kind: 'restarting' }]);
+    release();
+    await noWorkerStays(page);
+    expect(await statuses(false)).toEqual([{ kind: 'restarting' }]);
+    // This is set just before the model is made.
+    expect(await page.evaluate(() => 'Module' in window)).toBe(false);
+    expect(errors).toEqual([]);
   });
 
   test('from inside the restarting status starts no other worker', async ({ page }) => {

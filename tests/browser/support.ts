@@ -139,7 +139,7 @@ export async function passFeatureCheck(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const real = OffscreenCanvas.prototype.getContext as (this: OffscreenCanvas, ...args: unknown[]) => unknown;
     OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, ...args: unknown[]) {
-      return real.apply(this, args) ?? (args[0] === 'webgl2' ? {} : null);
+      return real.apply(this, args) ?? (args[0] === 'webgl2' ? { getExtension: () => null } : null);
     } as typeof OffscreenCanvas.prototype.getContext;
     WebAssembly.validate = () => true;
   });
