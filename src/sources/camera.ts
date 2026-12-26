@@ -100,8 +100,9 @@ function watchFrames(video: HTMLVideoElement, onFrame: OnFrame): () => void {
 const STUCK_MS = 500;
 /** The most that one drawing counts for, so that a page that is held up is not taken for a video that is stuck. */
 const DRAWING_MS = 100;
-/** A video that shows this many pictures is going again. */
+/** A video that shows this many pictures, with no longer wait than this between them, is going again. */
 const GOING = 10;
+const PACE_MS = STUCK_MS / 2;
 const TRIES = 2;
 
 /**
@@ -116,10 +117,11 @@ function keepShowing(video: HTMLVideoElement, stream: MediaStream): { showed(): 
   let last = performance.now();
   const next = (now: number) => {
     handle = requestAnimationFrame(next);
-    silent += Math.min(Math.max(0, now - last), DRAWING_MS);
+    // Without data or with a muted track there is no picture to miss yet, and the wait begins when that ends.
+    const nothingToShow = video.readyState < video.HAVE_CURRENT_DATA || stream.getVideoTracks().some((track) => track.muted);
+    silent = nothingToShow ? 0 : silent + Math.min(Math.max(0, now - last), DRAWING_MS);
     last = now;
-    if (silent < STUCK_MS || tries === TRIES || video.readyState < video.HAVE_CURRENT_DATA) return;
-    if (stream.getVideoTracks().some((track) => track.muted)) return;
+    if (silent < STUCK_MS || tries === TRIES) return;
     silent = 0;
     pictures = 0;
     tries += 1;
@@ -129,8 +131,8 @@ function keepShowing(video: HTMLVideoElement, stream: MediaStream): { showed(): 
   let handle = requestAnimationFrame(next);
   return {
     showed() {
+      pictures = silent < PACE_MS ? pictures + 1 : 1;
       silent = 0;
-      pictures += 1;
       if (pictures >= GOING) tries = 0;
     },
     stop: () => cancelAnimationFrame(handle),

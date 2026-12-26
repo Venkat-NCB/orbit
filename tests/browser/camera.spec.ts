@@ -264,47 +264,122 @@ test('uses animation frames where video frame callbacks are missing', async ({ p
   expectClockTimes(await frameTimes(page));
 });
 
-/** Has the video stop showing its camera after three pictures, until the camera is put on it again. Counts how often that is. */
-async function stickingVideo(page: Page) {
-  await page.evaluate(() => {
+interface Unsteady {
+  /** After how many pictures the video sticks, each time that a camera is put on it. Later ones go on for good. */
+  sticksAfter: number[];
+  /** The least time between two pictures. */
+  paceMs: number;
+  /** Keeps every picture back. */
+  held: boolean;
+  /** How often a camera was put on the video. */
+  attached: number;
+  shown: number;
+}
+declare global {
+  interface Window {
+    unsteady: Unsteady;
+  }
+}
+
+/**
+ * Has the video tell of pictures as the settings say, which a test may change as it goes. A timer gives them, 30 a
+ * second, because WebKit's own video may really stick.
+ */
+async function unsteadyVideo(page: Page, settings: Partial<Unsteady>) {
+  await page.evaluate((settings) => {
     const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject')!;
-    const request = HTMLVideoElement.prototype.requestVideoFrameCallback;
-    const video = { attached: 0, shown: 0 };
-    Object.assign(window, { sticking: video });
+    const video = (window.unsteady = { sticksAfter: [], paceMs: 0, held: false, attached: 0, shown: 0, ...settings });
+    let sinceAttached = 0;
+    let last = -Infinity;
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
       ...source,
       set(stream: MediaStream | null) {
-        if (stream) video.attached += 1;
+        if (stream) {
+          video.attached += 1;
+          sinceAttached = 0;
+        }
         source.set!.call(this, stream);
       },
     });
-    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
-      return request.call(this, (now, metadata) => {
-        if (video.attached < 2 && video.shown >= 3) return void this.requestVideoFrameCallback(callback);
+    HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => {
+      const timer = window.setInterval(() => {
+        const now = performance.now();
+        const stuck = sinceAttached >= (video.sticksAfter[video.attached - 1] ?? Infinity);
+        if (stuck || video.held || now - last < video.paceMs) return;
+        clearInterval(timer);
+        last = now;
+        sinceAttached += 1;
         video.shown += 1;
-        callback(now, metadata);
-      });
+        callback(now, {} as VideoFrameCallbackMetadata);
+      }, 33);
+      return timer;
     };
-  });
+    HTMLVideoElement.prototype.cancelVideoFrameCallback = (timer) => clearInterval(timer);
+  }, settings);
 }
-const sticking = (page: Page) =>
-  page.evaluate(() => (window as unknown as { sticking: { attached: number; shown: number } }).sticking);
+const unsteady = (page: Page) => page.evaluate(() => window.unsteady);
 
 test('puts a working camera back on a video that stopped showing it', async ({ page }) => {
   await open(page);
-  await stickingVideo(page);
+  await unsteadyVideo(page, { sticksAfter: [3] });
   await page.evaluate(() => window.orbit.openCamera(() => {}, () => {}));
-  await expect.poll(async () => (await sticking(page)).shown, { timeout: 5000 }).toBeGreaterThan(20);
-  expect((await sticking(page)).attached).toBe(2);
+  await expect.poll(async () => (await unsteady(page)).shown, { timeout: 5000 }).toBeGreaterThan(20);
+  expect((await unsteady(page)).attached).toBe(2);
+});
+
+test('puts the camera back each time that a video sticks after going well', async ({ page }) => {
+  await open(page);
+  await unsteadyVideo(page, { sticksAfter: [15, 15, 15, 15] });
+  await page.evaluate(() => window.orbit.openCamera(() => {}, () => {}));
+  await expect.poll(async () => (await unsteady(page)).shown, { timeout: 15_000 }).toBeGreaterThan(70);
+  expect((await unsteady(page)).attached).toBe(5);
+});
+
+test('stops putting a camera back that works but is very slow', async ({ page }) => {
+  await open(page);
+  await unsteadyVideo(page, { paceMs: 650 });
+  await page.evaluate(() => window.orbit.openCamera(() => {}, () => {}));
+  await expect.poll(async () => (await unsteady(page)).shown, { timeout: 30_000 }).toBeGreaterThan(15);
+  expect((await unsteady(page)).attached).toBeLessThanOrEqual(3);
+});
+
+test('leaves the video alone when the first picture comes late, and after a long mute', async ({ page }) => {
+  await open(page);
+  await unsteadyVideo(page, { held: true });
+  const attached = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const ready = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState')!;
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', { ...ready, get: () => 0 });
+    const camera = (await window.orbit.openCamera(() => {}, () => {}))!;
+    /** The picture comes a moment after the video or the track is ready for it. */
+    const showSoon = async () => {
+      await wait(150);
+      window.unsteady.held = false;
+      await wait(400);
+      return window.unsteady.attached;
+    };
+    await wait(1200);
+    Object.defineProperty(HTMLMediaElement.prototype, 'readyState', ready);
+    const afterFirst = await showSoon();
+
+    const [track] = (camera.video.srcObject as MediaStream).getVideoTracks();
+    // Held, because WebKit may otherwise throw away the object that this is set on.
+    Object.assign(window, { track });
+    Object.defineProperty(track, 'muted', { configurable: true, value: true });
+    window.unsteady.held = true;
+    await wait(1200);
+    Object.defineProperty(track, 'muted', { configurable: true, value: false });
+    return { afterFirst, afterMute: await showSoon(), shown: window.unsteady.shown > 1 };
+  });
+  expect(attached).toEqual({ afterFirst: 1, afterMute: 1, shown: true });
 });
 
 test('leaves the video alone while the page is held up, and while the track is muted', async ({ page }) => {
   await open(page);
-  await stickingVideo(page);
+  await unsteadyVideo(page, { sticksAfter: [3] });
   await page.evaluate(async () => {
     const camera = (await window.orbit.openCamera(() => {}, () => {}))!;
-    const { sticking } = window as unknown as { sticking: { shown: number } };
-    while (sticking.shown < 3) await new Promise((r) => setTimeout(r, 20));
+    while (window.unsteady.shown < 3) await new Promise((r) => setTimeout(r, 20));
     // Two seconds in which the page draws only now and then.
     for (let i = 0; i < 3; i++) {
       for (const end = performance.now() + 600; performance.now() < end; );
@@ -316,7 +391,31 @@ test('leaves the video alone while the page is held up, and while the track is m
     Object.assign(window, { track });
   });
   await page.waitForTimeout(2000);
-  expect((await sticking(page)).attached).toBe(1);
+  expect((await unsteady(page)).attached).toBe(1);
+});
+
+test('a failed test can tell how the video was when its camera was put back and when it was closed', async ({ page }) => {
+  await open(page);
+  const history = await page.evaluate(async () => {
+    let shown = 0;
+    const camera = (await window.orbit.openCamera(() => (shown += 1), () => {}))!;
+    while (shown < 1) await new Promise((r) => setTimeout(r, 10));
+    const { video } = camera;
+    const stream = video.srcObject;
+    video.srcObject = null;
+    video.srcObject = stream;
+    camera.stop();
+    return window.cameraHistory;
+  });
+  const state = {
+    ready: expect.any(Number),
+    paused: expect.any(Boolean),
+    at: expect.any(Number),
+    tracks: ['live'],
+    sincePictureMs: expect.any(Number),
+    putBack: 1,
+  };
+  expect(history).toEqual([{ what: 'put back', ...state }, { what: 'closed', ...state }]);
 });
 
 test('stamps the capture time only when it is near the callback time', async ({ page }) => {

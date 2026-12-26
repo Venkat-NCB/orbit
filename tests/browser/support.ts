@@ -22,6 +22,77 @@ async function listen(page: Page): Promise<Set<string>> {
   return lines;
 }
 
+/** How the video was just before its camera was closed or put on it again. */
+interface CameraMoment {
+  what: 'closed' | 'put back';
+  ready: number;
+  paused: boolean;
+  at: number;
+  tracks: string[];
+  /** Null before the first picture, and where the browser has no callback for pictures. */
+  sincePictureMs: number | null;
+  /** How often the camera has been put back since it was opened. */
+  putBack: number;
+}
+
+/** Notes each such moment from outside Orbit's code, because a closed video no longer shows what went wrong. */
+async function watchCamera(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.cameraHistory = [];
+    const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject')!;
+    let tracks: string[] = [];
+    let taken: { stream: MediaStream; moment: CameraMoment } | null = null;
+    let picture: number | null = null;
+    let putBack = 0;
+    const statesOf = (stream: MediaStream) =>
+      stream.getTracks().map((track) => track.readyState + (track.muted ? ' muted' : ''));
+
+    // Orbit ends the tracks before it empties the video, so their state is noted when it does.
+    const stop = MediaStreamTrack.prototype.stop;
+    MediaStreamTrack.prototype.stop = function () {
+      const stream = document.querySelector('video')?.srcObject as MediaStream | null | undefined;
+      if (stream?.getTracks().includes(this)) tracks = statesOf(stream);
+      stop.call(this);
+    };
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    if (request) {
+      HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+        return request.call(this, (now, metadata) => {
+          picture = performance.now();
+          callback(now, metadata);
+        });
+      };
+    }
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+      ...source,
+      set(this: HTMLMediaElement, next: MediaStream | null) {
+        const stream = source.get!.call(this) as MediaStream | null;
+        if (stream && !next) {
+          const moment: CameraMoment = {
+            what: 'closed',
+            ready: this.readyState,
+            paused: this.paused,
+            at: this.currentTime,
+            tracks: tracks.length ? tracks : statesOf(stream),
+            sincePictureMs: picture && Math.round(performance.now() - picture),
+            putBack,
+          };
+          window.cameraHistory.push(moment);
+          taken = { stream, moment };
+        } else if (next && next === taken?.stream) {
+          putBack += 1;
+          Object.assign(taken.moment, { what: 'put back', putBack });
+        } else if (next) {
+          putBack = 0;
+          picture = null;
+        }
+        if (next) tracks = [];
+        source.set!.call(this, next);
+      },
+    });
+  });
+}
+
 /** What the page shows, and whether its video, its drawing and its WebGL still work, in one line. */
 async function howItStands(page: Page): Promise<string> {
   const look = page.evaluate(async () => {
@@ -40,6 +111,8 @@ async function howItStands(page: Page): Promise<string> {
       video: video && { paused: video.paused, ready: video.readyState, moved: video.currentTime - start!, tracks },
       hidden: document.hidden,
       webgl2: !!new OffscreenCanvas(1, 1).getContext('webgl2'),
+      // The last few are enough, and keep the line short.
+      camera: window.cameraHistory?.slice(-5),
       indicator: text('.indicator'),
       status: text('.status'),
       main: text('main')?.slice(0, 400),
@@ -54,6 +127,7 @@ export const test = base.extend<{ eyeModelSaid: void }>({
   eyeModelSaid: [
     async ({ page }, use, info) => {
       const lines = await listen(page);
+      await watchCamera(page);
       await use();
       if (info.status === 'passed') return;
       for (const description of lines) info.annotations.push({ type: SAID, description });
@@ -175,6 +249,7 @@ declare global {
   interface Window {
     /** Holds the object that the stand-in is set on. WebKit may otherwise throw it away, and the real camera answers. */
     standInDevices: MediaDevices;
+    cameraHistory: CameraMoment[];
     /** Every stream the stand-in camera has given. */
     standInStreams: MediaStream[];
     /** Answers the permission question of the `late` camera. */
