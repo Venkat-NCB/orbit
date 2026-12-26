@@ -14,7 +14,7 @@ The link works once the site has been published (see "Switching GitHub Pages on,
 
 The camera's picture stays in your browser. Each picture is turned into a few numbers about your eyes and head on your own device, and is then thrown away. Nothing is uploaded, recorded or stored. There are no analytics and no trackers.
 
-The numbers from your runs are held in the page's memory and vanish when you close it. They leave the page only if you export them. The exports hold numbers and the note you typed, and never a picture.
+The numbers from your measurements and runs are held in the page's memory and vanish when you close it. They leave the page only if you export them. The exports hold numbers and the note you typed, and never a picture.
 
 GitHub hosts the page and, like any host, logs the IP address of every visitor. Orbit cannot see or change that. Your browser may remember that you allowed the camera, and it does so for every page at `venkat-ncb.github.io`, not for Orbit alone.
 

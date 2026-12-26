@@ -167,8 +167,8 @@ export function Privacy() {
         trackers.
       </p>
       <p>
-        The numbers from your runs are held in this page’s memory and vanish when you close it. They leave the page only if
-        you export them. The exports hold numbers and the note you typed, and never a picture.
+        The numbers from your measurements and runs are held in this page’s memory and vanish when you close it. They leave
+        the page only if you export them. The exports hold numbers and the note you typed, and never a picture.
       </p>
       <p>
         <strong>GitHub hosts this page</strong> and, like any host, logs the IP address of every visitor. Orbit cannot see or

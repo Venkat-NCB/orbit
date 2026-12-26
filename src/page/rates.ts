@@ -41,6 +41,7 @@ export const adviceFor = (rates: Known): string => ADVICE[slowCause(rates) ?? 'u
 export function createRollingRate() {
   let since: number | null = null;
   let times: number[] = [];
+  const forgetOld = (now: number) => (times = times.filter((t) => now - t <= ROLLING_MS));
   return {
     reset() {
       since = null;
@@ -48,11 +49,12 @@ export function createRollingRate() {
     },
     /** `count` may be 0, which only starts the clock. The first call counts for one at most. */
     add(now: number, count = 1) {
+      forgetOld(now);
       for (let i = 0; i < (since === null ? Math.min(count, 1) : count); i++) times.push(now);
       since ??= now;
     },
     rate(now: number): number | null {
-      times = times.filter((t) => now - t <= ROLLING_MS);
+      forgetOld(now);
       if (since === null || now - since < TOO_SOON_MS) return null;
       return times.length / (Math.min(ROLLING_MS, now - since) / 1000);
     },

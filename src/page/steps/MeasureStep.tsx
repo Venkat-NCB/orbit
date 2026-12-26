@@ -29,7 +29,7 @@ export function MeasureStep() {
   const ready = session.isReady();
   const kept = failedMeasurements.length > 0 && (
     <p className="quiet">
-      The raw eye numbers hold {failedCount(failedMeasurements.length)}. They are kept only until you close this page.
+      The raw eye numbers hold {failedCount(failedMeasurements.length)}, kept only until you close this page.
     </p>
   );
   if (measured && !session.needsMeasure()) {
@@ -85,8 +85,8 @@ export function MeasureStep() {
         <li>Follow the dot with your eyes for 6 seconds. Keep your head still.</li>
       </ol>
       <p className="quiet">
-        One lap takes {settings.lapMs / 1000} seconds and the orbit is {settings.size}. The numbers are kept only until you
-        close this page.
+        One lap takes {settings.lapMs / 1000} seconds and the orbit is {settings.size}.
+        {!kept && ' The numbers are kept only until you close this page.'}
       </p>
       <div className="actions">
         <button type="button" className="main" disabled={!ready} onClick={session.startMeasure}>

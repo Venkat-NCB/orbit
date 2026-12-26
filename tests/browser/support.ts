@@ -76,7 +76,7 @@ export async function needsEyeModel(context: BrowserContext, browserName: string
   test.skip(problem !== null, problem ?? '');
 }
 
-export type CameraMode = 'face' | 'follower' | 'refused' | 'none' | 'busy' | 'silent' | 'late';
+export type CameraMode = 'face' | 'follower' | 'mirrored' | 'refused' | 'none' | 'busy' | 'silent' | 'late';
 
 declare global {
   interface Window {
@@ -94,7 +94,8 @@ const IRISES = [{ x: 270.7, y: 231.9 }, { x: 369.7, y: 236.5 }];
 
 /**
  * Replaces the camera, before any page script runs, with the face photo at 30 frames a second or with a problem.
- * The follower's irises are slid in step with the dot that the page wants followed: a synthetic picture.
+ * The follower's irises are slid in step with the dot that the page wants followed: a synthetic picture. The mirrored
+ * camera sends the same picture turned left to right.
  */
 export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Promise<void> {
   await page.addInitScript(
@@ -133,17 +134,22 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
         const draw = () => {
           if (window.standInFaceless) return context.fillRect(0, 0, frame.width, frame.height);
           face();
-          if (mode !== 'follower') return;
+          if (mode !== 'follower' && mode !== 'mirrored') return;
           const named = document.querySelector('.task-line strong')?.textContent;
           const orbits = [...document.querySelectorAll('.orbit')];
           const orbit = named ? orbits.find((o) => o.querySelector('button')?.textContent === named) : document.querySelector('.lone-dot .orbit');
           const turn = orbit?.querySelector('.orbit-turn');
-          if (!turn) return;
-          const { a, b } = new DOMMatrix(getComputedStyle(turn).transform);
-          const angle = Math.atan2(b, a);
-          // The visitor's right is the unmirrored picture's left.
-          const [dx, dy] = [-4 * Math.sin(angle), -3.5 * Math.cos(angle)];
-          irises.forEach(({ x, y }, i) => context.drawImage(patches[i], x - size / 2 + dx, y - size / 2 + dy));
+          if (turn) {
+            const { a, b } = new DOMMatrix(getComputedStyle(turn).transform);
+            const angle = Math.atan2(b, a);
+            // The visitor's right is the unmirrored picture's left.
+            const [dx, dy] = [-4 * Math.sin(angle), -3.5 * Math.cos(angle)];
+            irises.forEach(({ x, y }, i) => context.drawImage(patches[i], x - size / 2 + dx, y - size / 2 + dy));
+          }
+          if (mode !== 'mirrored') return;
+          context.setTransform(-1, 0, 0, 1, frame.width, 0);
+          context.drawImage(canvas, 0, 0);
+          context.resetTransform();
         };
         // A canvas stream gives a new frame only when the canvas is drawn again.
         setInterval(draw, 1000 / 30);
@@ -158,7 +164,7 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
           const answer = new Promise<void>((resolve) => (window.standInAllow = resolve));
           return answer.then(faceStream);
         }
-        if (mode === 'face' || mode === 'follower') return faceStream();
+        if (mode === 'face' || mode === 'follower' || mode === 'mirrored') return faceStream();
         return Promise.reject(new DOMException('stand-in camera', problems[mode]));
       };
     },

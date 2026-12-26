@@ -59,9 +59,9 @@ async function setHidden(page: Page, hidden: boolean) {
   }, hidden);
 }
 
-async function saved(page: Page, name: string): Promise<string> {
+async function saved(page: Page, name: string, source: 'synthetic' | 'eyes' = 'synthetic'): Promise<string> {
   const [download] = await Promise.all([page.waitForEvent('download'), button(page, name).click()]);
-  expect(download.suggestedFilename()).toContain('synthetic');
+  expect(download.suggestedFilename().includes('synthetic')).toBe(source === 'synthetic');
   return readFileSync(await download.path(), 'utf8');
 }
 
@@ -119,6 +119,9 @@ test('eyes that do not move fail the measurement in plain words, with no broken 
   await expect(page.getByText('One face in view')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText(/^Downloaded \d+\.\d MB \(15\.2 MB unpacked\)$/)).toBeVisible();
   await expect(page.locator('.indicator')).toHaveText('Camera on');
+  for (const name of ['Camera pictures a second', 'Eye readings a second']) {
+    await expect(page.locator('dt', { hasText: name }).locator('+ dd')).toHaveText(/^\d+/);
+  }
 
   // The one video lies over its frame, mirrored, and still plays.
   const video = page.locator('video');
@@ -132,8 +135,41 @@ test('eyes that do not move fail the measurement in plain words, with no broken 
   await button(page, 'Start measuring').click();
   await expect(page.getByRole('alert')).toContainText('Your eyes were not travelling with the dot', { timeout: 20_000 });
   await expect(button(page, 'Measure again')).toBeEnabled();
+  for (const name of ['Travel-to-noise ratio', 'Best agreement with the dot']) {
+    await expect(page.locator('dt', { hasText: name }).locator('+ dd')).toHaveText(/^−?\d\.\d\d$/);
+  }
   await expect(page.locator('body')).not.toContainText(/NaN|Infinity|undefined/);
   expect(await video.evaluate((v) => v === (window as unknown as { first: Element }).first && !(v as HTMLVideoElement).paused)).toBe(true);
+
+  // The attempt can be taken away, and the browser asks before it is lost.
+  let asked = 0;
+  page.on('dialog', (dialog) => {
+    asked += 1;
+    void dialog.dismiss();
+  });
+  await page.goto('licences/react-mit.txt').catch(() => {});
+  expect(asked).toBe(1);
+  const { tasks, failedMeasurements } = parseRaw(await saved(page, 'Export raw eye numbers', 'eyes'));
+  expect(tasks).toEqual([]);
+  expect(failedMeasurements).toHaveLength(1);
+  expect(failedMeasurements[0]).toMatchObject({ failed: 'eyes-not-travelling', info: { source: 'eyes', path: 'worker' } });
+  await page.goto('licences/react-mit.txt');
+  expect(asked).toBe(1);
+});
+
+test('real library, synthetic picture: a mirrored camera is named, and the visitor is not blamed', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
+  await withFaceCamera(page, 'mirrored');
+  await page.goto('');
+  await button(page, 'Start with my camera').click();
+  await button(page, 'Go on to measuring').click({ timeout: 30_000 });
+  await button(page, 'Start measuring').click();
+  await expect(page.getByRole('alert')).toHaveText(
+    'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',
+    { timeout: 20_000 },
+  );
+  const { failedMeasurements } = parseRaw(await saved(page, 'Export raw eye numbers', 'eyes'));
+  expect(failedMeasurements.map(({ failed }) => failed)).toEqual(['mirrored-picture']);
 });
 
 test('real library, synthetic picture: a lost camera interrupts the task, and is not a miss', async ({ page, context, browserName }) => {
