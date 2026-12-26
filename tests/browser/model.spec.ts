@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { needsEyeModel, PHOTO, withFaceCamera } from './support.ts';
+import { needsEyeModel, passFeatureCheck, PHOTO, withFaceCamera } from './support.ts';
 
 const HARNESS = 'tests/browser/harness.html';
 const WORKER_SCRIPT = /\/assets\/eyeWorker-[^/]*\.js$/;
@@ -17,9 +17,8 @@ async function open(page: Page) {
   return seen;
 }
 
-test.beforeEach(({ context, browserName }) => needsEyeModel(context, browserName));
-
-test('finds one face in the worker, and contacts nothing outside Orbit', async ({ page, baseURL }) => {
+test('finds one face in the worker, and contacts nothing outside Orbit', async ({ page, baseURL, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   const seen = await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -46,7 +45,8 @@ test('finds one face in the worker, and contacts nothing outside Orbit', async (
   expect(seen.violations).toEqual([]);
 });
 
-test('the running worker refuses other addresses', async ({ page }) => {
+test('the running worker refuses other addresses', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await open(page);
   await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -81,7 +81,8 @@ test('the running worker refuses other addresses', async ({ page }) => {
   });
 });
 
-test('finds one face on the main page when the worker keeps failing', async ({ page, baseURL }) => {
+test('finds one face on the main page when the worker keeps failing', async ({ page, baseURL, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await page.route(WORKER_SCRIPT, (route) => route.abort());
   const seen = await open(page);
   let workerRequests = 0;
@@ -140,7 +141,8 @@ for (const [what, next] of [
   ['breaks', 'throw new Error("stand-in failure");'],
   ['stops answering', ''],
 ]) {
-  test(`starts a fresh worker when the running one ${what}`, async ({ page }) => {
+  test(`starts a fresh worker when the running one ${what}`, async ({ page, context, browserName }) => {
+    await needsEyeModel(context, browserName);
     await firstWorker(page, { next });
     await open(page);
     const result = await page.evaluate(async (photo) => {
@@ -157,7 +159,8 @@ for (const [what, next] of [
   });
 }
 
-test('starts a fresh worker when the running one breaks between frames', async ({ page }) => {
+test('starts a fresh worker when the running one breaks between frames', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await firstWorker(page, {
     next: '',
     afterSelfTest: 'setTimeout(() => { throw new Error("stand-in failure"); }, 300);',
@@ -178,6 +181,7 @@ test('starts a fresh worker when the running one breaks between frames', async (
 });
 
 test('does not count time in a hidden tab against a frame', async ({ page }) => {
+  await passFeatureCheck(page);
   await firstWorker(page, { next: '' });
   await open(page);
   const result = await page.evaluate(async (photo) => {
@@ -207,7 +211,8 @@ for (const [what, breakIt] of [
     Worker.prototype.postMessage = () => { throw new Error('stand-in failure'); };
   }],
 ] as const) {
-  test(`moves to the main page when ${what}`, async ({ page }) => {
+  test(`moves to the main page when ${what}`, async ({ page, context, browserName }) => {
+    await needsEyeModel(context, browserName);
     await page.addInitScript(breakIt);
     await open(page);
     const statuses = await page.evaluate(async (photo) => {
@@ -226,7 +231,8 @@ for (const [what, breakIt] of [
   });
 }
 
-test('answers null for the frame whose failure also stops a restart', async ({ page }) => {
+test('answers null for the frame whose failure also stops a restart', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await firstWorker(page, { next: 'throw new Error("stand-in failure");' });
   await open(page);
   const result = await page.evaluate(async (photo) => {
@@ -246,7 +252,8 @@ test('answers null for the frame whose failure also stops a restart', async ({ p
   expect(result).toEqual({ answer: null, last: { kind: 'ready', path: 'main page' } });
 });
 
-test('moves to the main page at once when the self-test takes too long', async ({ page }) => {
+test('moves to the main page at once when the self-test takes too long', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await page.route(WORKER_SCRIPT, (route) =>
     route.fulfill({ contentType: 'text/javascript', body: 'onmessage = () => {};' }),
   );
@@ -262,7 +269,8 @@ test('moves to the main page at once when the self-test takes too long', async (
   expect(page.workers()).toHaveLength(0);
 });
 
-test('moves to the main page once when told to, and answers null for the frame in hand', async ({ page }) => {
+test('moves to the main page once when told to, and answers null for the frame in hand', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -286,7 +294,8 @@ test('moves to the main page once when told to, and answers null for the frame i
   await expect.poll(() => page.workers().length).toBe(0);
 });
 
-test('reads one frame at a time and drops a repeated time stamp', async ({ page }) => {
+test('reads one frame at a time and drops a repeated time stamp', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -305,7 +314,8 @@ test('reads one frame at a time and drops a repeated time stamp', async ({ page 
   expect(result).toEqual({ counts: [1, null], repeated: null, later: 1, last: 'ready', closed: [0, 0] });
 });
 
-test("follows a 2 pixel step in one result, so the library's smoothing is off", async ({ page }) => {
+test("follows a 2 pixel step in one result, so the library's smoothing is off", async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await open(page);
   const steps = await page.evaluate(async (photo) => {
     const { watchModel, facePicture, shifted, FRAME } = window.orbit;
@@ -334,7 +344,8 @@ test("follows a 2 pixel step in one result, so the library's smoothing is off", 
   }
 });
 
-test('gives eyes and head the right signs, and flips them in a mirror', async ({ page }) => {
+test('gives eyes and head the right signs, and flips them in a mirror', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await open(page);
   const r = await page.evaluate(async (photo) => {
     const { watchModel, facePicture, mirrored, pushed, FRAME } = window.orbit;
@@ -382,7 +393,8 @@ test('gives eyes and head the right signs, and flips them in a mirror', async ({
   expect(r.noseDown.head.pitch).toBeGreaterThan(r.noseUp.head.pitch);
 });
 
-test('reads the stand-in camera', async ({ page }) => {
+test('reads the stand-in camera', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await withFaceCamera(page);
   await open(page);
   const reading = await page.evaluate(async () => {
@@ -404,6 +416,7 @@ test.describe('stopping', () => {
   };
 
   test('during the download starts no worker and says nothing more', async ({ page }) => {
+    await passFeatureCheck(page);
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     await page.route('**/*.task', async (route) => {
@@ -433,6 +446,7 @@ test.describe('stopping', () => {
   });
 
   test('with a frame in flight answers null and ends the worker', async ({ page }) => {
+    await passFeatureCheck(page);
     await firstWorker(page, { next: '' });
     const seen = await open(page);
     const result = await page.evaluate(async (photo) => {
@@ -452,6 +466,7 @@ test.describe('stopping', () => {
   });
 
   test('while the worker loads the model ends the worker', async ({ page }) => {
+    await passFeatureCheck(page);
     const seen = await open(page);
     const started = page.waitForEvent('worker');
     const stopping = page.evaluate(async () => {
@@ -466,6 +481,7 @@ test.describe('stopping', () => {
   });
 
   test('from inside the restarting status starts no other worker', async ({ page }) => {
+    await passFeatureCheck(page);
     await page.route(WORKER_SCRIPT, (route) =>
       route.fulfill({ contentType: 'text/javascript', body: 'throw new Error("stand-in failure");' }),
     );
@@ -492,6 +508,7 @@ test.describe('failures', () => {
     });
 
   test('a missing file gives download', async ({ page }) => {
+    await passFeatureCheck(page);
     await page.route('**/*.task', (route) => route.fulfill({ status: 404 }));
     const seen = await open(page);
     expect(await failure(page)).toEqual({ kind: 'failed', reason: 'download' });
@@ -499,6 +516,7 @@ test.describe('failures', () => {
   });
 
   test('a cut-off file gives download', async ({ page }) => {
+    await passFeatureCheck(page);
     await page.route('**/*.task', (route) => route.fulfill({ body: 'short' }));
     await open(page);
     expect(await failure(page)).toEqual({ kind: 'failed', reason: 'download' });
@@ -509,6 +527,7 @@ test.describe('failures', () => {
     ['no-simd', () => (WebAssembly.validate = () => false)],
   ] as const) {
     test(`a browser without it gives ${reason}, before any download`, async ({ page }) => {
+      await passFeatureCheck(page);
       await page.addInitScript(take);
       const seen = await open(page);
       expect(await failure(page)).toEqual({ kind: 'failed', reason });
@@ -517,6 +536,7 @@ test.describe('failures', () => {
   }
 
   test('a model that breaks on both paths gives error', async ({ page }) => {
+    await passFeatureCheck(page);
     await page.route(WORKER_SCRIPT, (route) => route.abort());
     await page.route('**/assets/faceModel-*.js', (route) => route.abort());
     await open(page);

@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
+import { HARNESS_PORT, HARNESS_URL } from './tests/browser/harnessAddress.ts';
 
-const PORT = 4174;
 /** The built site itself, for page.spec.ts: only a build has the policy tag. */
 const SITE_PORT = 4175;
 /** A Chromium already on this machine; without it, all three engines run. */
@@ -21,7 +21,7 @@ export default defineConfig({
   workers: 3,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  use: { baseURL: `http://localhost:${PORT}/orbit/` },
+  use: { baseURL: `http://localhost:${HARNESS_PORT}/orbit/` },
   projects: chromium
     ? [engine('chromium', 'Desktop Chrome')]
     : [
@@ -35,9 +35,9 @@ export default defineConfig({
       command: [
         'node scripts/copy-assets.mjs',
         'npx vite build --config tests/browser/vite.config.ts',
-        `npx vite preview --config tests/browser/vite.config.ts --port ${PORT} --strictPort --bypass-lock`,
+        `npx vite preview --config tests/browser/vite.config.ts --port ${HARNESS_PORT} --strictPort --bypass-lock`,
       ].join(' && '),
-      url: `http://localhost:${PORT}/orbit/tests/browser/harness.html`,
+      url: HARNESS_URL,
       reuseExistingServer: false,
       timeout: 120_000,
     },

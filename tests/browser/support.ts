@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, type BrowserContext, type Page } from '@playwright/test';
+import { START_FAILED } from '../../scripts/test-summary.mjs';
+import { HARNESS_URL } from './harnessAddress.ts';
 import { FACE_CROP, FRAME } from './pictures.ts';
 
 export const PHOTO = readFileSync(fileURLToPath(new URL('./fixtures/astronaut.png', import.meta.url))).toString('base64');
 
-const HARNESS_URL = 'http://localhost:4174/orbit/tests/browser/harness.html';
 let eyeModelProblem: Promise<string | null> | undefined;
 
 /** Starts the eye model once, to see whether this engine on this machine can run it at all. */
@@ -13,7 +14,13 @@ async function probeEyeModel(context: BrowserContext): Promise<string | null> {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('console', (m) => {
-    if (m.text().startsWith('Orbit eye model')) errors.push(m.text().split('\n')[0]);
+    if (m.text().startsWith('Orbit eye model')) errors.push(m.text());
+  });
+  // Firefox shows an Error that is passed to the console as the word "Error" alone, so it is put into words first.
+  await page.addInitScript(() => {
+    const log = console.error.bind(console);
+    console.error = (...args: unknown[]) =>
+      log(args.map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : String(a))).join(' '));
   });
   try {
     await page.goto(HARNESS_URL);
@@ -34,12 +41,27 @@ async function probeEyeModel(context: BrowserContext): Promise<string | null> {
       }
     }, PHOTO);
     if (failure === null) return null;
-    if (failure === 'no-webgl2') return 'no WebGL 2';
-    if (failure === 'no-simd') return 'no WebAssembly SIMD';
-    return ['the eye model does not start in this browser', ...errors].join('. ');
+    // The two limits of a browser that Orbit knows of. Anything else may be Orbit's own fault.
+    if (failure === 'no-webgl2') return 'not run: no WebGL 2';
+    if (failure === 'no-simd') return 'not run: no WebAssembly SIMD';
+    return [START_FAILED, ...new Set(errors)].join('. ');
   } finally {
     await page.close();
   }
+}
+
+/**
+ * For a test that uses no working model but must get past the app's own check for what the model needs:
+ * where this engine lacks it, the check is answered with a yes.
+ */
+export async function passFeatureCheck(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const real = OffscreenCanvas.prototype.getContext as (this: OffscreenCanvas, ...args: unknown[]) => unknown;
+    OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, ...args: unknown[]) {
+      return real.apply(this, args) ?? (args[0] === 'webgl2' ? {} : null);
+    } as typeof OffscreenCanvas.prototype.getContext;
+    WebAssembly.validate = () => true;
+  });
 }
 
 /**
@@ -51,7 +73,7 @@ export async function needsEyeModel(context: BrowserContext, browserName: string
   // The first test of a worker waits for the probe as well as for itself.
   if (!eyeModelProblem) test.setTimeout(test.info().timeout + 45_000);
   const problem = await (eyeModelProblem ??= probeEyeModel(context));
-  test.skip(problem !== null, `not run: ${problem}`);
+  test.skip(problem !== null, problem ?? '');
 }
 
 export type CameraMode = 'face' | 'follower' | 'refused' | 'none' | 'busy' | 'silent' | 'late';

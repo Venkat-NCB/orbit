@@ -62,7 +62,9 @@ npm run dev
 
 The first one downloads what Orbit is built from, and takes a few minutes the first time. The second one starts the page and shows an address. Open <http://localhost:5173/orbit/> in your browser. If the window shows a different address, open that one.
 
-To stop, click the Command Prompt window and press Ctrl and C together. Next time, you only need `npm run dev`.
+To stop, click the Command Prompt window and press Ctrl and C together. If Windows asks "Terminate batch job (Y/N)?", type `Y` and press Enter.
+
+Next time, first open Command Prompt in the Orbit folder (step 5 above), then type `npm run dev`.
 
 ## Switching GitHub Pages on, once
 
@@ -78,7 +80,7 @@ After that, every change sent to the main branch publishes itself within minutes
 
 ## Run the tests
 
-In the same Command Prompt window, in the Orbit folder, after `npm install`:
+If `npm run dev` is still running, stop it first with Ctrl and C, as above. Then, in Command Prompt in the Orbit folder, after `npm install`:
 
 ```
 npm run typecheck
