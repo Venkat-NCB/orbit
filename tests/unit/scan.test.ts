@@ -27,6 +27,8 @@ function project(files: Record<string, string | Buffer> = {}, list: object[] = [
   const folder = temporary();
   const all = {
     'dist/index.html': '<!doctype html><script src="/orbit/assets/index.js"></script>',
+    'dist/assets/start.js': 'new Worker(new URL(`/orbit/assets/worker.js`,``+import.meta.url),{type:`module`})',
+    'dist/assets/worker.js': 'onmessage=()=>{}',
     'src/engine/engine.ts': "import { a } from './types.ts';",
     'src/page/Dot.tsx': "import type { Target } from '../engine/types.ts';",
     'src/sources/guard.ts': 'export {};',
@@ -195,6 +197,12 @@ describe('the worker’s entry file', () => {
 
   test('may be started and may import, but no built file may import it', () => {
     expect(found({ ...page, 'dist/assets/faceModel.js': 'export{}' })).toEqual([]);
+  });
+
+  test('has to be found, so that the check cannot go quiet', () => {
+    expect(found({ 'dist/assets/start.js': 'startSomeOtherWay()' })).toEqual([
+      { file: 'assets', reason: 'no worker’s entry file was found, so its imports could not be checked' },
+    ]);
   });
 
   test.each([

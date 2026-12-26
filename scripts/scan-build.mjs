@@ -139,6 +139,9 @@ function scanWorkers(dist) {
     .filter((file) => file.endsWith('.js'))
     .map((file) => ({ file, code: readFileSync(join(dist, file), 'utf8') }));
   const entries = new Set(scripts.flatMap(({ code }) => [...code.matchAll(STARTED)].map((m) => m[1])));
+  if (scripts.length > 0 && entries.size === 0) {
+    return [{ file: 'assets', reason: 'no worker’s entry file was found, so its imports could not be checked' }];
+  }
   return scripts.flatMap(({ file, code }) =>
     [...code.matchAll(IMPORTED)]
       .filter((m) => entries.has(m[1]))
