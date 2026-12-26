@@ -12,6 +12,8 @@ export interface DotProps {
   label: string;
   evidence: number;
   pressed: boolean;
+  /** This dot is one of two that are too alike to choose between. */
+  closeCall?: boolean;
   ring: 'orbit' | 'label';
   onPress(): void;
 }
@@ -42,7 +44,7 @@ function useTick(pressed: boolean): boolean {
 }
 
 /** One orbit around (cx, cy) of a positioned parent, in CSS pixels. */
-export function Dot({ target, label, evidence, pressed, ring, onPress }: DotProps) {
+export function Dot({ target, label, evidence, pressed, closeCall, ring, onPress }: DotProps) {
   const { cx, cy, radius, startAngle, direction, lapMs, startTime } = target;
   const turn = useRef<SVGSVGElement>(null);
   const closed = useTick(pressed);
@@ -71,15 +73,26 @@ export function Dot({ target, label, evidence, pressed, ring, onPress }: DotProp
       <svg {...box}>
         <circle className="orbit-path" r={radius} />
         {!onOrbit && evidenceArc}
-        {closed && <path className="orbit-tick" d="M -8 33 l 6 6 l 11 -12" />}
       </svg>
       <svg {...box} ref={turn} className="orbit-turn">
         {onOrbit && evidenceArc}
         <circle className="orbit-dot" cy={-radius} r={DOT} />
       </svg>
-      <button type="button" className="orbit-label" style={{ maxWidth: radius }} onClick={onPress}>
-        {label}
-      </button>
+      <div className="orbit-centre">
+        {closeCall && (
+          <span className="orbit-close" aria-hidden="true">
+            ?
+          </span>
+        )}
+        <button type="button" className="orbit-label" style={{ maxWidth: radius }} onClick={onPress}>
+          {label}
+        </button>
+        {closed && (
+          <svg className="orbit-mark" width="20" height="16" viewBox="0 0 20 16" aria-hidden="true">
+            <path className="orbit-tick" d="M 2 8 l 6 6 l 10 -12" />
+          </svg>
+        )}
+      </div>
     </div>
   );
 }

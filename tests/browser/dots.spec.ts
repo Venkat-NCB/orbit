@@ -165,7 +165,7 @@ for (const [name, direction] of [
   ['counter-clockwise', -1],
 ] as const) {
   test(`the ring trails behind the ${name} dot, as long as the evidence`, async ({ page }) => {
-    const target = { ...TARGET, direction, startTime: (await now(page)) - 10_000 };
+    const target = { ...TARGET, radius: 90, direction, startTime: (await now(page)) - 10_000 };
     for (const evidence of [0.25, 0.6, 1]) {
       await render(page, shown(target, { evidence }));
       const ring = (await arc(page, target, [0, 0.5, 1]))!;
@@ -174,7 +174,7 @@ for (const [name, direction] of [
       // Each point of the arc is where the dot was that long ago.
       for (const [i, fraction] of [0, 0.5, 1].entries()) {
         const was = unitPosition(target, ring.t - fraction * evidence * target.lapMs);
-        const gap = Math.hypot(ring.points[i].x - was.x * 100, ring.points[i].y - was.y * 100);
+        const gap = Math.hypot(ring.points[i].x - was.x * target.radius, ring.points[i].y - was.y * target.radius);
         expect(gap, `${evidence} at ${fraction}`).toBeLessThan(2);
       }
     }
@@ -244,6 +244,30 @@ test('the label is a square-outlined button, pressed by Enter, Space and click',
   await button.click();
   expect(await page.evaluate(() => window.dots.presses)).toEqual(['lights', 'lights', 'lights']);
   for (const svg of await page.locator('.stage svg').all()) await expect(svg).toHaveAttribute('aria-hidden', 'true');
+});
+
+test('a long label moves neither the orbit nor the tick off its place', async ({ page }) => {
+  const target = { ...TARGET, radius: 60, startTime: await now(page) };
+  const label = 'Turn the kitchen lights off and on again';
+  await render(page, shown(target, { label, pressed: true, ring: 'label' }));
+  const seen = await page.evaluate(() => {
+    const box = (selector: string) => window.dots.stage.querySelector(selector)!.getBoundingClientRect().toJSON();
+    return { stage: window.dots.stage.getBoundingClientRect().toJSON(), orbit: box('.orbit-path'), button: box('button'), tick: box('.orbit-tick') };
+  });
+  expect(seen.button.height).toBeGreaterThan(70);
+  expect(seen.orbit.x + seen.orbit.width / 2 - seen.stage.x).toBeCloseTo(target.cx, 0);
+  expect(seen.orbit.y + seen.orbit.height / 2 - seen.stage.y).toBeCloseTo(target.cy, 0);
+  expect(seen.tick.top).toBeGreaterThanOrEqual(seen.button.bottom);
+});
+
+test('a close call puts a small mark beside the label', async ({ page }) => {
+  await render(page, shown({}, { closeCall: true }));
+  const mark = page.locator('.orbit-close');
+  await expect(mark).toHaveAttribute('aria-hidden', 'true');
+  const [m, b] = [(await mark.boundingBox())!, (await page.getByRole('button').boundingBox())!];
+  expect(m.y + m.height).toBeLessThanOrEqual(b.y + 1);
+  await render(page, shown());
+  await expect(mark).toHaveCount(0);
 });
 
 test('the dot keeps moving when reduced motion is asked for', async ({ page }) => {
