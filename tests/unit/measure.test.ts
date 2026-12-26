@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { measure } from '../../src/engine/measure.ts';
+import type { Path, Reading, Smoothing } from '../../src/engine/types.ts';
+import { followSignal } from '../../src/sources/synthetic.ts';
+
+const path: Path = { startAngle: 0, direction: 1, lapMs: 3000, startTime: 0 };
+const average: Smoothing = { kind: 'average', ms: 100 };
+
+const still = (to: number, noise = 0.1, seed = 1) =>
+  followSignal({ path, delayMs: 0, noise, travel: 0, from: 0, to, seed });
+const following = (over: { noise?: number; travel?: number; to?: number; delayMs?: number } = {}) =>
+  followSignal({ path, delayMs: 180, noise: 0.1, from: 10000, to: 16000, seed: 2, ...over });
+
+/** Shuts the eyes from each start for 200 ms, throwing the signal off as a lid does. */
+const blinking = (readings: Reading[], starts: number[]) =>
+  readings.map((r) =>
+    starts.some((s) => r.t >= s && r.t < s + 200) ? { ...r, openness: r.openness * 0.2, y: r.y + 3 } : r);
+
+function measured(rest: Reading[], follow: Reading[]) {
+  const result = measure(rest, follow, path, average);
+  if ('failed' in result) throw new Error(result.failed);
+  return result;
+}
+
+const numbers = (value: object): number[] =>
+  Object.values(value).flatMap((v) => (typeof v === 'number' ? [v] : typeof v === 'object' ? numbers(v) : []));
+
+describe('synthetic measurement', () => {
+  it('synthetic: finds delay, travel and ratio from a 6 s follow', () => {
+    const m = measured(still(3000), following());
+    expect(Math.abs(m.delayMs - 230)).toBeLessThanOrEqual(30);
+    expect(Math.abs(m.travel.x - 1)).toBeLessThanOrEqual(0.15);
+    expect(Math.abs(m.travel.y - 1)).toBeLessThanOrEqual(0.15);
+    expect(m.ratio).toBeGreaterThanOrEqual(8);
+    expect(m.ratio).toBeLessThanOrEqual(12);
+    expect(m.openLevel).toBe(still(100)[0].openness);
+    expect(m.faceSize).toBe(still(100)[0].faceSize);
+    expect(m.restNoise.x).toBeLessThan(m.restNoise.rawX);
+    expect(m.restNoise.y).toBeLessThan(m.restNoise.rawY);
+  });
+
+  it('synthetic: two blinks at rest hardly change the rest noise', () => {
+    const clean = measured(still(3000), following()).restNoise;
+    const blinked = measured(blinking(still(3000), [700, 1900]), following()).restNoise;
+    for (const key of ['x', 'y', 'rawX', 'rawY'] as const) {
+      expect(Math.abs(blinked[key] / clean[key] - 1)).toBeLessThanOrEqual(0.2);
+    }
+  });
+
+  it('synthetic: drops 100 ms either side of a blink', () => {
+    // 30 readings, 6 of them shut: 24 would remain without the margins, 18 with them.
+    expect(measure(blinking(still(1000), [390]), following(), path, average))
+      .toEqual({ failed: 'too-few-readings' });
+  });
+
+  it('synthetic: says when there are too few readings', () => {
+    const few = { failed: 'too-few-readings' };
+    expect(measure(still(3000).slice(0, 10), following(), path, average)).toEqual(few);
+    expect(measure(still(3000), following().slice(0, 10), path, average)).toEqual(few);
+    expect(measure([], [], path, average)).toEqual(few);
+    const lost = following().map((r) => ({ ...r, usable: false }));
+    expect(measure(still(3000), lost, path, average)).toEqual(few);
+  });
+
+  it('synthetic: says when the eyes stay still during the follow', () => {
+    const travelling = { failed: 'eyes-not-travelling' };
+    expect(measure(still(3000), following({ travel: 0 }), path, average)).toEqual(travelling);
+    expect(measure(still(3000, 0), following({ travel: 0, noise: 0 }), path, average)).toEqual(travelling);
+  });
+
+  it('synthetic: says when no delay is clear', () => {
+    expect(measure(still(3000), following({ noise: 2 }), path, average)).toEqual({ failed: 'no-clear-delay' });
+  });
+
+  it('synthetic: no number is ever NaN or infinite, even from a noiseless signal', () => {
+    const m = measured(still(3000, 0), following({ noise: 0 }));
+    expect(numbers(m)).toHaveLength(10);
+    expect(numbers(m).every(Number.isFinite)).toBe(true);
+    expect(m.restNoise).toEqual({ x: 1e-6, y: 1e-6, rawX: 1e-6, rawY: 1e-6 });
+  });
+});
