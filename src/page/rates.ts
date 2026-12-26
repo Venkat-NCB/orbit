@@ -1,0 +1,75 @@
+import type { Rates } from '../lab/csv.ts';
+
+/** Fewer than this a second is worth a warning, of camera pictures as of eye readings. */
+export const ENOUGH_A_SECOND = 20;
+const ROLLING_MS = 2000;
+const TOO_SOON_MS = 1000;
+
+type Known = { [Name in keyof Rates]: number | null };
+type Cause = 'light' | 'computer' | 'unseen';
+
+const WHAT: Record<Cause, string> = {
+  light: `Fewer than ${ENOUGH_A_SECOND} camera pictures a second.`,
+  computer: `Fewer than ${ENOUGH_A_SECOND} eye readings a second.`,
+  unseen: `Your eyes were found in fewer than ${ENOUGH_A_SECOND} pictures a second.`,
+};
+const ADVICE: Record<Cause, string> = {
+  light: 'More light on your face may help.',
+  computer: 'This computer is busy. Closing other programs and plugging the laptop in may help.',
+  unseen: 'More light, and keeping your whole face in view, may help.',
+};
+
+/** As shown, so that no warning stands beside a 20. */
+const low = (rate: number | null) => rate !== null && Math.round(rate) < ENOUGH_A_SECOND;
+
+/** Why the eyes are read too seldom, if they are. A camera slows down in poor light, and does so before anything else can. */
+export function slowCause({ picturesPerSecond, answersPerSecond, readingsPerSecond }: Known): Cause | null {
+  if (low(picturesPerSecond)) return 'light';
+  if (low(answersPerSecond)) return 'computer';
+  return low(readingsPerSecond) ? 'unseen' : null;
+}
+
+export function slowText(rates: Known): string | null {
+  const cause = slowCause(rates);
+  return cause && `${WHAT[cause]} ${ADVICE[cause]}`;
+}
+
+/** What may help when the eyes were not seen well enough, whatever the rates show. */
+export const adviceFor = (rates: Known): string => ADVICE[slowCause(rates) ?? 'unseen'];
+
+/** How often something happens, over the last two seconds. */
+export function createRollingRate() {
+  let since: number | null = null;
+  let times: number[] = [];
+  return {
+    reset() {
+      since = null;
+      times = [];
+    },
+    /** `count` may be 0, which only starts the clock. The first call counts for one at most. */
+    add(now: number, count = 1) {
+      for (let i = 0; i < (since === null ? Math.min(count, 1) : count); i++) times.push(now);
+      since ??= now;
+    },
+    rate(now: number): number | null {
+      times = times.filter((t) => now - t <= ROLLING_MS);
+      if (since === null || now - since < TOO_SOON_MS) return null;
+      return times.length / (Math.min(ROLLING_MS, now - since) / 1000);
+    },
+  };
+}
+
+/** How often pictures came between the first and the last one. */
+export function createMeter() {
+  let first: number | null = null;
+  let last = 0;
+  let count = 0;
+  return {
+    add(t: number, arrived: number) {
+      if (first === null) first = t;
+      else count += arrived;
+      last = t;
+    },
+    rate: (): number | null => (first === null || last === first ? null : (count * 1000) / (last - first)),
+  };
+}

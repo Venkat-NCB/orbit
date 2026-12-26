@@ -314,6 +314,32 @@ test('reads one frame at a time and drops a repeated time stamp', async ({ page,
   expect(result).toEqual({ counts: [1, null], repeated: null, later: 1, last: 'ready', closed: [0, 0] });
 });
 
+for (const path of ['worker', 'main page'] as const) {
+  test(`closes a picture that the model on the ${path} was given but could not read`, async ({ page, context, browserName }) => {
+    await needsEyeModel(context, browserName);
+    await open(page);
+    const result = await page.evaluate(async ({ photo, path }) => {
+      const { watchModel, facePicture } = window.orbit;
+      const { model, statuses, untilReady } = watchModel();
+      const picture = await facePicture(photo);
+      await untilReady(picture);
+      if (path === 'main page') {
+        model.moveToMainPage();
+        await untilReady(picture);
+      }
+      const read = await createImageBitmap(picture);
+      const answered = (await model.read(read, 1e6))?.length;
+      const unread = await createImageBitmap(picture);
+      Worker.prototype.postMessage = () => { throw new Error('stand-in failure'); };
+      if (path === 'main page') model.stop();
+      const answer = await model.read(unread, 1e6 + 1);
+      model.stop();
+      return { path: statuses.findLast((s) => s.kind === 'ready')!.path, answered, answer, widths: [read.width, unread.width] };
+    }, { photo: PHOTO, path });
+    expect(result).toEqual({ path, answered: 1, answer: null, widths: [0, 0] });
+  });
+}
+
 test("follows a 2 pixel step in one result, so the library's smoothing is off", async ({ page, context, browserName }) => {
   await needsEyeModel(context, browserName);
   await open(page);

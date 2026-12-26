@@ -29,7 +29,10 @@ export interface EyeModelOptions {
 
 type Bytes = { wasm: ArrayBuffer; model: Uint8Array };
 
-/** One running copy of the model. `end` may come at any time, and rejects whatever is still waiting. */
+/**
+ * One running copy of the model. `end` may come at any time. In a worker it rejects a waiting `detect`, and `loaded` is
+ * then left unsettled. On the page a frame in hand is finished first, and ending while it loads may reject `loaded`.
+ */
 interface Runner {
   loaded: Promise<void>;
   detect(frame: ImageBitmap, t: number): Promise<FacePoints[]>;
@@ -130,13 +133,7 @@ const runOnPage: StartRunner = (bytes) => {
 
   return {
     loaded: model.then(() => {}),
-    async detect(frame, t) {
-      try {
-        return (await model).detect(frame, t);
-      } finally {
-        frame.close();
-      }
-    },
+    detect: async (frame, t) => (await model).detect(frame, t),
     end() {
       ended = true;
       model.then((m) => m.close()).catch(() => {});
@@ -263,6 +260,8 @@ export function startEyeModel(
         return null;
       } finally {
         mine.busy = false;
+        // The worker closes a frame that it was handed. This closes one that never got there, and any read on the page.
+        frame.close();
       }
     },
     moveToMainPage() {

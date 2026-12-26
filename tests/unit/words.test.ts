@@ -36,11 +36,11 @@ test('the passage is long enough for two minutes and never speaks of Orbit', () 
 
 describe('what a run is said to have shown', () => {
   const row = (outcome: TrialRow['outcome']): TrialRow => ({ prompt: 1, named: null, pressed: null, outcome, timeMs: null });
-  const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string; eyesSeen?: number } = {}) => {
+  const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string; eyesSeen?: number; picturesPerSecond?: number; answersPerSecond?: number } = {}) => {
     const plan = planTask(kind, 4, 1);
     const rows = outcomes.map(row);
     const interrupted = outcomes.includes('interrupted') ? 'hidden' : null;
-    const info = { source: 'eyes', light: 'good', eyesSeen: 1, faceLostPrompts: [], ...over };
+    const info = { source: 'eyes', light: 'good', eyesSeen: 1, faceLostPrompts: [], picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, ...over };
     return { plan, rows, summary: summarise(rows, plan, info.eyesSeen), interrupted, info } as unknown as Run;
   };
   const nine = [...Array<'correct'>(9).fill('correct'), 'missed'] as const;
@@ -70,6 +70,13 @@ describe('what a run is said to have shown', () => {
         'Your eyes were seen for 79% of the task, which is not long enough to judge this run: it takes 80%. More light, and keeping your whole face in view, may help.',
       );
     }
+  });
+
+  test('the advice in that case goes by the cause', () => {
+    const advice = (over: object) => markText(run('press', [...nine], { eyesSeen: 0.5, ...over }));
+    expect(advice({ answersPerSecond: 12 })).toMatch(/it takes 80%\. This computer is busy\. Closing other programs/);
+    expect(advice({ answersPerSecond: 12 })).not.toMatch(/light/);
+    expect(advice({ picturesPerSecond: 12, answersPerSecond: 12 })).toMatch(/it takes 80%\. More light on your face may help\.$/);
   });
 
   test('poor light and synthetic runs are not held to the mark', () => {

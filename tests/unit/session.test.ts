@@ -38,17 +38,19 @@ function setUp(over: Partial<SessionDeps> = {}) {
   let hidden = false;
   const timers = new Set<{ ms: number; next: number; call: () => void }>();
   const cam = {
-    onFrame: null as ((video: HTMLVideoElement, t: number) => unknown) | null,
+    onFrame: null as ((video: HTMLVideoElement, t: number, arrived?: number) => unknown) | null,
     onProblem: null as ((p: CameraProblem) => void) | null,
     pictures: true,
     stops: 0,
     opened: 0,
     refuse: null as CameraProblem | null,
   };
+  /** Every picture taken, with whether it was closed again. */
+  const taken: { closed: boolean }[] = [];
   const eyes = {
     onStatus: null as ((s: ModelStatus) => void) | null,
     /** What the model sees at a time. */
-    look: (_t: number): FacePoints[] | null => [face(0, 0)],
+    look: (_t: number): FacePoints[] | null | Promise<FacePoints[] | null> => [face(0, 0)],
     stops: 0,
     starts: 0,
     moved: 0,
@@ -72,7 +74,7 @@ function setUp(over: Partial<SessionDeps> = {}) {
         return null;
       }
       cam.opened += 1;
-      cam.onFrame = onFrame;
+      cam.onFrame = (video, t, arrived = 1) => onFrame(video, t, arrived);
       cam.onProblem = onProblem;
       let stopped = false;
       const stop = () => {
@@ -89,29 +91,41 @@ function setUp(over: Partial<SessionDeps> = {}) {
       eyes.onStatus = onStatus;
       onStatus({ kind: 'loading', share: 0 });
       return {
-        read: async (_picture, t) => eyes.look(t),
+        async read(picture, t) {
+          const answer = await eyes.look(t);
+          picture.close();
+          return answer;
+        },
         moveToMainPage: () => (eyes.moved += 1),
         stop: () => (eyes.stops += 1),
         bytesDownloaded: () => ({ transferred: 1, stored: 2 }),
       };
     },
-    takeFrame: async () => ({ width: 640, height: 480, close() {} }) as ImageBitmap,
+    async takeFrame() {
+      const mine = { closed: false };
+      taken.push(mine);
+      return { width: 640, height: 480, close: () => (mine.closed = true) } as unknown as ImageBitmap;
+    },
     seed: () => 7,
     runId: (n) => `run-${n}`,
     ...over,
   });
-  session.open();
+  const close = session.open();
+
+  function tick(ms: number) {
+    now += ms;
+    for (const timer of [...timers]) {
+      while (timers.has(timer) && timer.next <= now) {
+        timer.next += timer.ms;
+        timer.call();
+      }
+    }
+  }
 
   /** Lets time pass, one camera picture at a time. */
   async function pass(ms: number, until: () => boolean = () => false) {
     for (const end = now + ms; now < end && !until(); ) {
-      now += FRAME_MS;
-      for (const timer of [...timers]) {
-        while (timers.has(timer) && timer.next <= now) {
-          timer.next += timer.ms;
-          timer.call();
-        }
-      }
+      tick(FRAME_MS);
       if (cam.pictures && !hidden) await cam.onFrame?.({} as HTMLVideoElement, now);
     }
   }
@@ -120,6 +134,9 @@ function setUp(over: Partial<SessionDeps> = {}) {
     session,
     cam,
     eyes,
+    taken,
+    close,
+    tick,
     pass,
     now: () => now,
     jump: (ms: number) => (now += ms),
@@ -196,6 +213,9 @@ describe('a whole run', () => {
         dots: 4,
       });
       expect(run.info.readingsPerSecond).toBeCloseTo(1000 / FRAME_MS, 0);
+      expect(run.info.answersPerSecond).toBeCloseTo(1000 / FRAME_MS, 0);
+      if (input === 'camera') expect(run.info.picturesPerSecond).toBeCloseTo(1000 / FRAME_MS, 0);
+      else expect(run.info.picturesPerSecond).toBeNull();
 
       const [recording] = parseRaw(s.session.exportRaw());
       const again = replay(recording, recording.info.config);
@@ -538,10 +558,10 @@ test('counts readings a second and faces, from usable readings only', async () =
   const s = setUp();
   await cameraReady(s);
   await s.pass(3000);
-  expect(at(s.session)).toMatchObject({ readingsPerSecond: 30, faces: 1 });
+  expect(at(s.session)).toMatchObject({ picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, faces: 1 });
   s.eyes.look = () => [];
   await s.pass(3000);
-  expect(at(s.session)).toMatchObject({ readingsPerSecond: 0, faces: 0 });
+  expect(at(s.session)).toMatchObject({ picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 0, faces: 0 });
 });
 
 test('a pause reads nothing until it is over', async () => {
@@ -557,6 +577,123 @@ test('a pause reads nothing until it is over', async () => {
   s.session.resume();
   await s.pass(500);
   expect(asked).toBeGreaterThan(10);
+});
+
+describe('camera pictures', () => {
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** A camera and a model that each keep their own time. Answers come `takesMs` after the picture is handed over. */
+  async function run(s: Setup, ms: number, { everyMs = 33, takesMs = 40, arrived = 1 } = {}) {
+    const asked: number[] = [];
+    const answers: { at: number; give(): void }[] = [];
+    s.eyes.look = (t) => {
+      asked.push(t);
+      return new Promise((resolve) => answers.push({ at: s.now() + takesMs, give: () => resolve([face(0, 0)]) }));
+    };
+    for (let i = 1; i <= ms; i++) {
+      s.tick(1);
+      if (answers[0]?.at <= s.now()) answers.shift()!.give();
+      if (i % everyMs === 0) void s.cam.onFrame?.({} as HTMLVideoElement, s.now(), arrived);
+      await settled();
+    }
+    return asked;
+  }
+
+  test('a model a little slower than the camera reads without waiting for the next picture', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    const asked = await run(s, 4000);
+    expect(at(s.session).picturesPerSecond).toBeGreaterThanOrEqual(29);
+    expect(at(s.session).readingsPerSecond).toBeGreaterThanOrEqual(24);
+    for (const [i, t] of asked.entries()) if (i) expect(t).toBeGreaterThan(asked[i - 1]);
+    // No more than one with the model and one waiting.
+    expect(s.taken.filter(({ closed }) => !closed).length).toBeLessThanOrEqual(2);
+  });
+
+  test('pictures the page was too busy to look at still count as pictures', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    await run(s, 4000, { everyMs: 100, takesMs: 1, arrived: 3 });
+    expect(at(s.session).picturesPerSecond).toBeGreaterThanOrEqual(28);
+    expect(at(s.session).answersPerSecond).toBeLessThan(12);
+  });
+
+  const ends: [string, (s: Setup) => unknown][] = [
+    ['the camera is stopped', (s) => s.session.stopCamera()],
+    ['the camera ends', (s) => s.cam.onProblem!('ended')],
+    ['the visitor pauses', (s) => s.session.pause()],
+    ['a task is interrupted', (s) => s.session.resized({ width: 1200, height: 768 })],
+    ['the tab is hidden', (s) => s.hide(true)],
+    ['the eye reader restarts itself', (s) => s.eyes.onStatus!({ kind: 'restarting' })],
+    ['the eye reader is started again', (s) => s.session.restartModel()],
+    ['the page closes', (s) => s.close()],
+  ];
+  for (const [when, end] of ends) {
+    test(`none is left open, or read, once ${when}`, async () => {
+      let hold = false;
+      let hand = () => {};
+      const ready = setUp({
+        async takeFrame() {
+          const mine = { closed: false };
+          ready.taken.push(mine);
+          if (hold) await new Promise<void>((resolve) => (hand = resolve));
+          return { width: 640, height: 480, close: () => (mine.closed = true) } as unknown as ImageBitmap;
+        },
+      });
+      await inTask(ready);
+      const asked: number[] = [];
+      let answer = () => {};
+      ready.eyes.look = (t) => {
+        asked.push(t);
+        return new Promise((resolve) => (answer = () => resolve([face(0, 0)])));
+      };
+      const picture = async () => {
+        ready.tick(FRAME_MS);
+        void ready.cam.onFrame!({} as HTMLVideoElement, ready.now());
+        await settled();
+      };
+      await picture();
+      await picture();
+      await picture();
+      hold = true;
+      await picture();
+      // With the model, replaced, waiting, and still being taken.
+      expect(ready.taken.slice(-4).map(({ closed }) => closed)).toEqual([false, true, false, false]);
+      end(ready);
+      expect(ready.taken.slice(-4).map(({ closed }) => closed)).toEqual([false, true, true, false]);
+      hand();
+      answer();
+      await settled();
+      expect(ready.taken.every(({ closed }) => closed)).toBe(true);
+      expect(asked).toHaveLength(1);
+    });
+  }
+
+  test('one that is ready only after a newer one is closed, not read', async () => {
+    const hands: (() => void)[] = [];
+    let slow = false;
+    const s = setUp({
+      async takeFrame() {
+        const mine = { closed: false };
+        s.taken.push(mine);
+        if (slow) await new Promise<void>((resolve) => hands.push(resolve));
+        return { width: 640, height: 480, close: () => (mine.closed = true) } as unknown as ImageBitmap;
+      },
+    });
+    await cameraReady(s);
+    slow = true;
+    const asked: number[] = [];
+    s.eyes.look = (t) => (asked.push(t), [face(0, 0)]);
+    const [first, second] = [s.now() + 10, s.now() + 20];
+    void s.cam.onFrame!({} as HTMLVideoElement, first);
+    void s.cam.onFrame!({} as HTMLVideoElement, second);
+    hands[1]();
+    await settled();
+    hands[0]();
+    await settled();
+    expect(asked).toEqual([second]);
+    expect(s.taken.every(({ closed }) => closed)).toBe(true);
+  });
 });
 
 test('the page is not redrawn for each reading of a task', async () => {
@@ -683,7 +820,7 @@ test('a stall that empties the live rings empties them in a replay too', async (
   const answer = obedient(s)(s.now() + 1);
   let answerIt = () => {};
   const usual = s.eyes.look;
-  s.eyes.look = (() => new Promise((resolve) => (answerIt = () => resolve(answer)))) as unknown as typeof usual;
+  s.eyes.look = () => new Promise((resolve) => (answerIt = () => resolve(answer)));
   s.jump(1);
   const late = s.cam.onFrame!({} as HTMLVideoElement, s.now());
   await Promise.resolve();

@@ -25,11 +25,11 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       send({ kind: 'loaded' });
     } else {
       if (!model) throw new Error('a frame came before the model was loaded');
-      const faces = model.detect(data.frame, data.t);
-      data.frame.close();
-      send({ kind: 'faces', faces });
+      send({ kind: 'faces', faces: model.detect(data.frame, data.t) });
     }
   } catch (error) {
     send({ kind: 'error', message: String(error) });
+  } finally {
+    if (data.kind === 'frame') data.frame.close();
   }
 };

@@ -32,6 +32,8 @@ const info: RunInfo = {
   source: 'synthetic',
   browser: 'Test browser 1',
   path: 'none',
+  picturesPerSecond: 29,
+  answersPerSecond: 30,
   readingsPerSecond: 30,
   eyesSeen: 0.95,
   faceLostPrompts: [2],
@@ -159,6 +161,7 @@ describe('synthetic results CSV', () => {
       'input source': 'synthetic',
       browser: 'Test browser 1',
       'worker or main page': 'none',
+      'camera pictures per second': '29',
       'readings per second': '30',
       'share of task eyes were seen': '0.95',
       dots: '4',
@@ -202,6 +205,7 @@ describe('synthetic results CSV', () => {
   it('synthetic: leaves missing numbers empty and keeps negative numbers as numbers', () => {
     const odd: RunInfo = {
       ...info,
+      picturesPerSecond: null,
       readingsPerSecond: NaN,
       comfort: null,
       light: null,
@@ -209,6 +213,7 @@ describe('synthetic results CSV', () => {
     };
     const [only] = records(resultsCsv([{ info: odd, rows: [{ ...row, pressed: null, timeMs: null }] }]));
     expect(only).toMatchObject({
+      'camera pictures per second': '',
       'readings per second': '',
       'comfort rating': '',
       light: '',

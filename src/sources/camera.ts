@@ -43,23 +43,32 @@ function endTracks(stream: MediaStream): void {
   for (const track of stream.getTracks()) track.stop();
 }
 
+/**
+ * Hears of each new camera picture, taken at `t`. `arrived` counts it together with those that came since the last call
+ * and were never shown to the page, because the page was busy.
+ */
+export type OnFrame = (video: HTMLVideoElement, t: number, arrived: number) => void;
+
 /** Calls `onFrame` for each new camera picture until the returned function is called. */
-function watchFrames(video: HTMLVideoElement, onFrame: (video: HTMLVideoElement, t: number) => void): () => void {
+function watchFrames(video: HTMLVideoElement, onFrame: OnFrame): () => void {
   let stopped = false;
   let handle = 0;
   let last = -Infinity;
-  const deliver = (t: number) => {
+  let counted: number | undefined;
+  const deliver = (t: number, presented?: number) => {
     if (t <= last) return;
     last = t;
-    onFrame(video, t);
+    const missed = presented !== undefined && counted !== undefined ? presented - counted - 1 : 0;
+    counted = presented;
+    onFrame(video, t, 1 + Math.max(0, missed));
   };
 
   if ('requestVideoFrameCallback' in video) {
-    const next: VideoFrameRequestCallback = (now, { captureTime }) => {
+    const next: VideoFrameRequestCallback = (now, { captureTime, presentedFrames }) => {
       if (stopped) return;
       handle = video.requestVideoFrameCallback(next);
       // NaN and a missing time both fail this comparison.
-      deliver(Math.abs(captureTime! - now) <= CAPTURE_TOLERANCE_MS ? captureTime! : now);
+      deliver(Math.abs(captureTime! - now) <= CAPTURE_TOLERANCE_MS ? captureTime! : now, presentedFrames);
     };
     handle = video.requestVideoFrameCallback(next);
     return () => {
@@ -119,7 +128,7 @@ function keepAwake(): () => void {
  * before the camera opens. Aborting later is the same as `stop()`.
  */
 export async function openCamera(
-  onFrame: (video: HTMLVideoElement, t: number) => void,
+  onFrame: OnFrame,
   onProblem: (p: CameraProblem) => void,
   signal?: AbortSignal,
 ): Promise<Camera | null> {

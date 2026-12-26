@@ -3,6 +3,7 @@ import type { Target } from '../../engine/types.ts';
 import { Dot } from '../Dot.tsx';
 import { frame, placeDots, RADIUS, type Box } from '../geometry.ts';
 import { Heading } from '../Heading.tsx';
+import { slowText } from '../rates.ts';
 import { useSession, useSessionState } from '../useSession.ts';
 import { MEASURE_FAILED } from '../words.ts';
 
@@ -25,7 +26,8 @@ export function MeasureStep() {
 
   const ready = session.isReady();
   if (measured && !session.needsMeasure()) {
-    const { result, readingsPerSecond } = measured;
+    const { result, rates } = measured;
+    const slow = slowText(rates);
     return (
       <>
         <Heading>What was measured</Heading>
@@ -35,13 +37,13 @@ export function MeasureStep() {
           <dt>Eye delay</dt>
           <dd>{result.delayMs} ms</dd>
           <dt>Eye readings a second</dt>
-          <dd>{readingsPerSecond.toFixed(0)}</dd>
+          <dd>{rates.readingsPerSecond.toFixed(0)}</dd>
         </dl>
         <p className="explain">
           The ratio says how far your eyes travelled with the dot against how much a single reading wavers. In synthetic
-          tests, following was dependable from roughly 5 to 10 upwards. You can go on with any ratio.
+          tests with simple noise, following was dependable from roughly 5 to 10 upwards. You can go on with any ratio.
         </p>
-        {readingsPerSecond < 20 && <p className="warning">Fewer than 20 readings a second. More light on your face may help.</p>}
+        {slow && <p className="warning">{slow}</p>}
         <div className="actions">
           <button type="button" className="main" onClick={() => session.goTo('tasks')}>
             Go on to the tasks

@@ -1,15 +1,23 @@
 import type { EngineConfig, Measurement, Path, Reading, Smoothing, Target } from '../engine/types.ts';
 import type { TaskKind, TrialRow } from './trials.ts';
 
-export interface RunInfo {
+export interface Rates {
+  /** Null where no camera was used, or too few pictures came to tell. */
+  picturesPerSecond: number | null;
+  /** Pictures the eye reader dealt with, whether or not it found eyes in them. */
+  answersPerSecond: number;
+  /** Pictures it found the eyes in. */
+  readingsPerSecond: number;
+}
+
+export interface RunInfo extends Rates {
   runId: string;
   build: string;
   task: TaskKind;
   dots: number;
-  source: 'eyes' | 'keyboard' | 'synthetic';
+  source: 'eyes' | 'synthetic';
   browser: string;
   path: 'worker' | 'main page' | 'none';
-  readingsPerSecond: number;
   /** The share of the time with moving dots in which the eyes could be read. */
   eyesSeen: number | null;
   /** The prompts in which the face was lost. A task without prompts counts as prompt 0. */
@@ -51,6 +59,7 @@ const COLUMNS: [string, (info: RunInfo, row: TrialRow | undefined) => Cell][] = 
   ['input source', (i) => i.source],
   ['browser', (i) => i.browser],
   ['worker or main page', (i) => i.path],
+  ['camera pictures per second', (i) => i.picturesPerSecond],
   ['readings per second', (i) => i.readingsPerSecond],
   ['share of task eyes were seen', (i) => i.eyesSeen],
   ['dots', (i) => i.dots],

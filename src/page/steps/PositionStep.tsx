@@ -34,7 +34,7 @@ const facesText = (faces: number | null) =>
 
 export function PositionStep() {
   const session = useSession();
-  const { video, model, faces, readingsPerSecond, downloaded, paused } = useSessionState();
+  const { video, model, faces, picturesPerSecond, readingsPerSecond, downloaded, paused } = useSessionState();
   return (
     <>
       <Heading>Sit where the camera sees you</Heading>
@@ -57,6 +57,12 @@ export function PositionStep() {
             )}
             <dt>Faces</dt>
             <dd>{facesText(faces)}</dd>
+            {!session.synthetic && (
+              <>
+                <dt>Camera pictures a second</dt>
+                <dd>{paused ? 'Paused' : (picturesPerSecond ?? 'Not known yet')}</dd>
+              </>
+            )}
             <dt>Eye readings a second</dt>
             <dd>
               {paused ? 'Paused' : (readingsPerSecond ?? 'Not known yet')}

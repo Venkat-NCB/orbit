@@ -273,6 +273,26 @@ test('stamps the capture time only when it is near the callback time', async ({ 
   expect(times).toEqual([4990, 5100, 5200, 5300, 5400, 5590]);
 });
 
+test('counts the pictures that came while the page was busy', async ({ page }) => {
+  await open(page);
+  const counts = await page.evaluate(async () => {
+    let frame: VideoFrameRequestCallback = () => {};
+    HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => ((frame = callback), 1);
+    const counts: number[] = [];
+    const camera = (await window.orbit.openCamera((_video, _t, arrived) => counts.push(arrived), () => {}))!;
+    const at = (now: number, presentedFrames?: number) => frame(now, { presentedFrames } as VideoFrameCallbackMetadata);
+    at(100, 10);
+    at(200, 13);
+    at(200, 14); // no later than the frame before: skipped, and counted with the next
+    at(300, 16);
+    at(400);
+    at(500, 20);
+    camera.stop();
+    return counts;
+  });
+  expect(counts).toEqual([1, 3, 3, 1, 1]);
+});
+
 test('holds a screen wake lock while open, and asks again when the tab returns', async ({ page }) => {
   await open(page);
   const seen = await page.evaluate(async () => {

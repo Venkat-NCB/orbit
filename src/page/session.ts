@@ -2,7 +2,7 @@ import { layout } from '../engine/dots.ts';
 import { createEngine, scaledForLap, STARTING } from '../engine/engine.ts';
 import { measure, type MeasureFailure } from '../engine/measure.ts';
 import type { EngineConfig, EngineOutput, Measurement, Path, Reading, Target } from '../engine/types.ts';
-import { rawExport, resultsCsv, type Recording, type RunInfo } from '../lab/csv.ts';
+import { rawExport, resultsCsv, type Rates, type Recording, type RunInfo } from '../lab/csv.ts';
 import { eyesSeen } from '../lab/seen.ts';
 import {
   createTaskRun, LABELS, planTask, STILL_MS, summarise,
@@ -13,6 +13,7 @@ import type { EyeModel, ModelStatus, startEyeModel } from '../sources/eyeModel.t
 import { toReading } from '../sources/eyeSignal.ts';
 import { liveSignal, type Gaze } from '../sources/synthetic.ts';
 import { fits, frame, placeDots, RADIUS, SIZES, type Box, type DotCount, type Size } from './geometry.ts';
+import { createMeter, createRollingRate } from './rates.ts';
 import {
   closest, createStatusHold, engineLine, frameLine, GETTING_READY, interruptedLine, pressedLine,
   type InterruptReason,
@@ -50,7 +51,7 @@ export interface Settings {
 
 export interface Measured {
   result: Measurement;
-  readingsPerSecond: number;
+  rates: Rates;
   radius: number;
   path: Path;
   rest: Reading[];
@@ -88,6 +89,8 @@ export interface SessionState {
   model: ModelStatus | null;
   downloaded: { transferred: number; stored: number } | null;
   paused: boolean;
+  picturesPerSecond: number | null;
+  answersPerSecond: number | null;
   readingsPerSecond: number | null;
   faces: number | null;
   settings: Settings;
@@ -126,7 +129,6 @@ const FIRST_PICTURE_MS = 8000;
 const SLOW_ANSWER_MS = 5000;
 const STALLED_MS = 1000;
 const NO_FACE_MS = 8000;
-const RATE_OVER_MS = 2000;
 const SCORES_MS = 250;
 /** Far enough off that a dot with this start time stands still. The browser needs a finite time. */
 const NOT_YET_MS = 1e8;
@@ -138,10 +140,22 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 const sameLevels = (a: Record<string, number>, b: Record<string, number>) =>
   sameList(Object.keys(a), Object.keys(b)) && Object.keys(a).every((id) => a[id] === b[id]);
 
-function usableRate(readings: Reading[]): number {
-  if (readings.length < 2) return 0;
-  const seconds = (readings[readings.length - 1].t - readings[0].t) / 1000;
-  return Math.max(0, readings.filter((r) => r.usable).length - 1) / seconds;
+function ratesOf(readings: Reading[], pictures: Pictures): Rates {
+  const seconds = readings.length < 2 ? Infinity : (readings[readings.length - 1].t - readings[0].t) / 1000;
+  const perSecond = (count: number) => Math.max(0, count - 1) / seconds;
+  return {
+    picturesPerSecond: pictures.rate(),
+    answersPerSecond: perSecond(readings.length),
+    readingsPerSecond: perSecond(readings.filter((r) => r.usable).length),
+  };
+}
+
+type Pictures = ReturnType<typeof createMeter>;
+
+/** A camera picture and when it was taken. */
+interface Picture {
+  bitmap: ImageBitmap;
+  t: number;
 }
 
 interface Job {
@@ -155,6 +169,7 @@ interface Job {
   /** Begins with the first reading after the task was chosen. */
   run: ReturnType<typeof createTaskRun> | null;
   readings: Reading[];
+  pictures: Pictures;
   events: Recording['events'];
   targets: Target[];
   lastFollowed: string | null;
@@ -170,6 +185,8 @@ interface Measuring {
   from: number | null;
   rest: Reading[];
   follow: Reading[];
+  /** Those that came in the follow part. */
+  pictures: Pictures;
 }
 
 /** Everything behind the page: the camera, the eye model, the engine, the tasks and the recordings. */
@@ -187,6 +204,8 @@ export function createSession(deps: SessionDeps) {
     model: null,
     downloaded: null,
     paused: false,
+    picturesPerSecond: null,
+    answersPerSecond: null,
     readingsPerSecond: null,
     faces: null,
     settings: fitted(
@@ -220,11 +239,15 @@ export function createSession(deps: SessionDeps) {
   let modelMoved = false;
   let modelPath: RunInfo['path'] = 'none';
   let reading = false;
+  /** The newest picture, taken while the model still had another one. */
+  let waiting: Picture | null = null;
+  let newest = -Infinity;
+  /** Changes when the pictures so far are no longer wanted, so that one still being taken can be told. */
+  let batch = 0;
   let lastPicture: number | null = null;
   let lastReading = 0;
   let noFaceSince: number | null = null;
-  let usableTimes: number[] = [];
-  let readingSince: number | null = null;
+  const rolling = { pictures: createRollingRate(), answers: createRollingRate(), readings: createRollingRate() };
   let job: Job | null = null;
   let measuring: Measuring | null = null;
   let scoresWanted = false;
@@ -239,10 +262,9 @@ export function createSession(deps: SessionDeps) {
   }
 
   function resetRate() {
-    usableTimes = [];
-    readingSince = null;
+    for (const rate of Object.values(rolling)) rate.reset();
     noFaceSince = null;
-    state.set({ readingsPerSecond: null, faces: null });
+    state.set({ picturesPerSecond: null, answersPerSecond: null, readingsPerSecond: null, faces: null });
   }
 
   // The status line
@@ -270,6 +292,7 @@ export function createSession(deps: SessionDeps) {
   };
 
   function startModel() {
+    letPicturesGo();
     modelMoved = false;
     model = deps.startEyeModel((status) => {
       state.set({ model: status });
@@ -287,6 +310,7 @@ export function createSession(deps: SessionDeps) {
 
   function closeCamera(next: 'off' | 'lost') {
     opening += 1;
+    letPicturesGo();
     giveUp?.abort();
     camera?.stop();
     model?.stop();
@@ -337,23 +361,54 @@ export function createSession(deps: SessionDeps) {
     startModel();
   }
 
-  async function onFrame(video: HTMLVideoElement, t: number) {
+  /** Leaves `next` as the one picture that waits. */
+  function keepWaiting(next: Picture | null) {
+    waiting?.bitmap.close();
+    waiting = next;
+  }
+
+  function letPicturesGo() {
+    batch += 1;
+    keepWaiting(null);
+  }
+
+  async function onFrame(video: HTMLVideoElement, t: number, arrived: number) {
     checkPictures();
     lastPicture = deps.now();
     const eyes = model;
-    if (!eyes || reading || deps.hidden()) return;
+    rolling.pictures.add(deps.now(), arrived);
+    if (job) job.pictures.add(t, arrived);
+    else if (state.get().measuring?.phase === 'follow') measuring!.pictures.add(t, arrived);
+    if (!eyes || deps.hidden()) return;
     // A model that is still testing itself needs pictures even during a pause. Its answers are not used.
     if (state.get().paused && isReady()) return;
-    reading = true;
+    const mine = batch;
+    let bitmap: ImageBitmap;
     try {
-      const picture = await deps.takeFrame(video);
-      const size = { width: picture.width, height: picture.height };
-      if (eyes !== model) return picture.close();
-      const faces = await eyes.read(picture, t);
-      if (faces === null || eyes !== model || !isReady()) return;
-      onReading(toReading(faces, t, size, state.get().measured?.result.openLevel ?? null));
+      bitmap = await deps.takeFrame(video);
     } catch {
       // The picture went away with its camera, which the checks below notice.
+      return;
+    }
+    if (mine !== batch || t <= newest) return bitmap.close();
+    newest = t;
+    if (reading) keepWaiting({ bitmap, t });
+    else await readPictures(eyes, { bitmap, t });
+  }
+
+  /** Reads a picture, and then whichever one came last while the model had its hands full. The model closes them. */
+  async function readPictures(eyes: EyeModel, first: Picture) {
+    reading = true;
+    try {
+      for (let next: Picture | null = first; next; ) {
+        const { bitmap, t } = next;
+        const size = { width: bitmap.width, height: bitmap.height };
+        const faces = await eyes.read(bitmap, t);
+        if (eyes !== model) return;
+        if (faces && isReady()) onReading(toReading(faces, t, size, state.get().measured?.result.openLevel ?? null));
+        next = waiting;
+        waiting = null;
+      }
     } finally {
       if (eyes === model) reading = false;
     }
@@ -374,8 +429,8 @@ export function createSession(deps: SessionDeps) {
     const now = deps.now();
     if (deps.hidden() || state.get().paused) return;
     lastReading = now;
-    readingSince ??= now;
-    if (r.usable) usableTimes.push(now);
+    rolling.answers.add(now);
+    rolling.readings.add(now, r.usable ? 1 : 0);
     if (r.faces > 0) noFaceSince = null;
     else noFaceSince ??= now;
     if (job) return readTask(job, r);
@@ -397,6 +452,7 @@ export function createSession(deps: SessionDeps) {
       from: null,
       rest: [],
       follow: [],
+      pictures: createMeter(),
     };
     state.set({
       step: 'measure',
@@ -427,14 +483,14 @@ export function createSession(deps: SessionDeps) {
     }
   }
 
-  function endMeasure({ target, rest, follow }: Measuring) {
+  function endMeasure({ target, rest, follow, pictures }: Measuring) {
     const { startAngle, direction, lapMs, startTime, radius } = target;
     const path = { startAngle, direction, lapMs, startTime };
     const result = measure(rest, follow, path, STARTING.smoothing);
     measuring = null;
     if ('failed' in result) return state.set({ measuring: null, measureFailed: result.failed });
-    const readingsPerSecond = usableRate(follow);
-    state.set({ measuring: null, measured: { result, readingsPerSecond, radius, path, rest, follow } });
+    const rates = ratesOf(follow, pictures);
+    state.set({ measuring: null, measured: { result, rates, radius, path, rest, follow } });
   }
 
   // The tasks
@@ -469,6 +525,7 @@ export function createSession(deps: SessionDeps) {
       light: settings.light,
       run: null,
       readings: [],
+      pictures: createMeter(),
       events: [],
       targets: [],
       lastFollowed: null,
@@ -580,7 +637,7 @@ export function createSession(deps: SessionDeps) {
         source: synthetic ? 'synthetic' : 'eyes',
         browser: deps.browser,
         path: modelPath,
-        readingsPerSecond: usableRate(j.readings),
+        ...ratesOf(j.readings, j.pictures),
         eyesSeen: seen.share,
         faceLostPrompts: seen.lostPrompts,
         lapMs: path.lapMs,
@@ -605,6 +662,7 @@ export function createSession(deps: SessionDeps) {
 
   /** Ends whatever is under way, before anything could count the lost time against the visitor. */
   function interruptAny(reason: InterruptReason) {
+    letPicturesGo();
     if (measuring) {
       measuring = null;
       state.set({ measuring: null, measureFailed: 'stopped' });
@@ -663,10 +721,13 @@ export function createSession(deps: SessionDeps) {
   }
 
   function showRate(now: number) {
-    usableTimes = usableTimes.filter((t) => now - t <= RATE_OVER_MS);
-    if (state.get().paused || readingSince === null || now - readingSince < 1000) return;
-    const seconds = Math.min(RATE_OVER_MS, now - readingSince) / 1000;
-    state.set({ readingsPerSecond: Math.round(usableTimes.length / seconds) });
+    if (state.get().paused) return;
+    const whole = (rate: number | null) => rate && Math.round(rate);
+    state.set({
+      picturesPerSecond: whole(rolling.pictures.rate(now)),
+      answersPerSecond: whole(rolling.answers.rate(now)),
+      readingsPerSecond: whole(rolling.readings.rate(now)),
+    });
   }
 
   const editRun = (index: number, change: Partial<Pick<RunInfo, 'comfort' | 'note'>>) => {
