@@ -181,6 +181,8 @@ declare global {
     standInAllow(): void;
     /** Takes the face out of the picture. */
     standInFaceless: boolean;
+    /** Stops the pictures while the track stays live, as when another program takes the camera. */
+    standInFrozen: boolean;
   }
 }
 
@@ -227,6 +229,7 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
           return patch;
         });
         const draw = () => {
+          if (window.standInFrozen) return;
           if (window.standInFaceless) return context.fillRect(0, 0, frame.width, frame.height);
           face();
           if (mode !== 'follower' && mode !== 'mirrored') return;

@@ -234,6 +234,16 @@ test('Stop camera ends every track and the worker, and leaves nothing in the bro
   expect(await nothingKept(page)).toEqual(NOTHING);
 });
 
+test('a camera that gives no more pictures is found within a few seconds, though its track never ends', async ({ page }) => {
+  await withFaceCamera(page);
+  await page.goto('');
+  await button(page, 'Start with my camera').click();
+  await expect(page.locator('dt', { hasText: 'Camera pictures a second' }).locator('+ dd')).toHaveText(/^[1-9]/);
+  await page.evaluate(() => (window.standInFrozen = true));
+  await expect(status(page)).toHaveText('The camera stopped. Turn it on again to use your eyes.', { timeout: 8000 });
+  await expect(page.locator('.indicator')).toHaveText('Camera off');
+});
+
 const trackStates = (page: Page) =>
   page.evaluate(() => window.standInStreams.flatMap((stream) => stream.getTracks().map((track) => track.readyState)));
 

@@ -264,6 +264,61 @@ test('uses animation frames where video frame callbacks are missing', async ({ p
   expectClockTimes(await frameTimes(page));
 });
 
+/** Has the video stop showing its camera after three pictures, until the camera is put on it again. Counts how often that is. */
+async function stickingVideo(page: Page) {
+  await page.evaluate(() => {
+    const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject')!;
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    const video = { attached: 0, shown: 0 };
+    Object.assign(window, { sticking: video });
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+      ...source,
+      set(stream: MediaStream | null) {
+        if (stream) video.attached += 1;
+        source.set!.call(this, stream);
+      },
+    });
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return request.call(this, (now, metadata) => {
+        if (video.attached < 2 && video.shown >= 3) return void this.requestVideoFrameCallback(callback);
+        video.shown += 1;
+        callback(now, metadata);
+      });
+    };
+  });
+}
+const sticking = (page: Page) =>
+  page.evaluate(() => (window as unknown as { sticking: { attached: number; shown: number } }).sticking);
+
+test('puts a working camera back on a video that stopped showing it', async ({ page }) => {
+  await open(page);
+  await stickingVideo(page);
+  await page.evaluate(() => window.orbit.openCamera(() => {}, () => {}));
+  await expect.poll(async () => (await sticking(page)).shown, { timeout: 5000 }).toBeGreaterThan(20);
+  expect((await sticking(page)).attached).toBe(2);
+});
+
+test('leaves the video alone while the page is held up, and while the track is muted', async ({ page }) => {
+  await open(page);
+  await stickingVideo(page);
+  await page.evaluate(async () => {
+    const camera = (await window.orbit.openCamera(() => {}, () => {}))!;
+    const { sticking } = window as unknown as { sticking: { shown: number } };
+    while (sticking.shown < 3) await new Promise((r) => setTimeout(r, 20));
+    // Two seconds in which the page draws only now and then.
+    for (let i = 0; i < 3; i++) {
+      for (const end = performance.now() + 600; performance.now() < end; );
+      await new Promise(requestAnimationFrame);
+    }
+    const [track] = (camera.video.srcObject as MediaStream).getVideoTracks();
+    Object.defineProperty(track, 'muted', { value: true });
+    // Held, because WebKit may otherwise throw away the object that this is set on.
+    Object.assign(window, { track });
+  });
+  await page.waitForTimeout(2000);
+  expect((await sticking(page)).attached).toBe(1);
+});
+
 test('stamps the capture time only when it is near the callback time', async ({ page }) => {
   await open(page);
   const times = await page.evaluate(async () => {

@@ -93,6 +93,50 @@ function watchFrames(video: HTMLVideoElement, onFrame: OnFrame): () => void {
   };
 }
 
+/**
+ * A video that shows no picture for this long, while the page draws freely, has its camera put on it again. Both tries
+ * fit into the two seconds after which the page takes the camera for lost.
+ */
+const STUCK_MS = 500;
+/** The most that one drawing counts for, so that a page that is held up is not taken for a video that is stuck. */
+const DRAWING_MS = 100;
+/** A video that shows this many pictures is going again. */
+const GOING = 10;
+const TRIES = 2;
+
+/**
+ * Puts the camera on the video again if the video has stopped showing it, which WebKit's does now and then just after
+ * it starts: the track is live and the video says that it plays, but no new picture comes. Only a few tries, because
+ * a camera that has really stopped may give its last picture again each time.
+ */
+function keepShowing(video: HTMLVideoElement, stream: MediaStream): { showed(): void; stop(): void } {
+  let silent = 0;
+  let tries = 0;
+  let pictures = 0;
+  let last = performance.now();
+  const next = (now: number) => {
+    handle = requestAnimationFrame(next);
+    silent += Math.min(Math.max(0, now - last), DRAWING_MS);
+    last = now;
+    if (silent < STUCK_MS || tries === TRIES || video.readyState < video.HAVE_CURRENT_DATA) return;
+    if (stream.getVideoTracks().some((track) => track.muted)) return;
+    silent = 0;
+    pictures = 0;
+    tries += 1;
+    video.srcObject = null;
+    video.srcObject = stream;
+  };
+  let handle = requestAnimationFrame(next);
+  return {
+    showed() {
+      silent = 0;
+      pictures += 1;
+      if (pictures >= GOING) tries = 0;
+    },
+    stop: () => cancelAnimationFrame(handle),
+  };
+}
+
 /** Keeps the screen awake until the returned function is called, where the browser allows it. */
 function keepAwake(): () => void {
   let stopped = false;
@@ -170,7 +214,11 @@ export async function openCamera(
 
   const video = sessionVideo();
   video.srcObject = stream;
-  const stopFrames = watchFrames(video, onFrame);
+  const showing = keepShowing(video, stream);
+  const stopFrames = watchFrames(video, (...frame) => {
+    showing.showed();
+    onFrame(...frame);
+  });
   const letSleep = keepAwake();
 
   let stopped = false;
@@ -178,6 +226,7 @@ export async function openCamera(
     if (stopped) return;
     stopped = true;
     stopFrames();
+    showing.stop();
     letSleep();
     endTracks(stream);
     video.srcObject = null;
