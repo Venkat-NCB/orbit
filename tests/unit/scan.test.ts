@@ -68,6 +68,38 @@ describe('addresses in the build', () => {
     expect(found({ 'dist/assets/x.bin': content }).map((p) => p.address)).toContain(address);
   });
 
+  test.each([
+    ['u=`${location.protocol}//cdn.example.com/x`', '//cdn.example.com/x'],
+    ['u=location.protocol+"//"+h', '//'],
+    ['u=`${p}//${h}/x`', '//${h}/x'],
+    ['u=`//${h}/x`', '//${h}/x'],
+    ["u='//'+h", '//'],
+    ['a="//localhost:80/x"', '//localhost:80/x'],
+    ['a="//[::1]/x"', '//[::1]/x'],
+    ['a="//intranet:8080/x"', '//intranet:8080/x'],
+  ])('finds an address without a scheme in %j', (content, address) => {
+    expect(found({ 'dist/a.js': content }).map((p) => p.address)).toContain(address);
+  });
+
+  test.each([
+    String.raw`a="https:\x2f\x2fexample.com/x"`,
+    String.raw`a="https:\u002F\u002Fexample.com/x"`,
+    String.raw`a="https:\u{2f}\u{2F}example.com/x"`,
+    String.raw`a="\x68ttps://example.com/x"`,
+    '<a href="https:&#47;&#x2F;example.com/x">',
+    '<a href="https&colon;&sol;&sol;example&period;com/x">',
+  ])('reads through escapes in %s', (content) => {
+    expect(found({ 'dist/a.html': content }).map((p) => p.address)).toContain('https://example.com/x');
+  });
+
+  test.each(['\xc3\xa9vil', '\\@evil.example', '\x7fevil', '\xa0evil'])(
+    'an address is not cut short to match a listed one: %j',
+    (rest) => {
+      const content = Buffer.from(`"${PLANTED}${rest}"`, 'latin1');
+      expect(found({ 'dist/a.js': content }, [entry('a.js', PLANTED)])).toHaveLength(1);
+    },
+  );
+
   test('a comment that starts with two slashes is not an address', () => {
     expect(found({ 'dist/assets/x.js': 'a(); //see.this\n// and.that' })).toEqual([]);
   });
@@ -105,6 +137,13 @@ describe('addresses in the build', () => {
     `import x from"${PLANTED}"`,
     `new Worker('${PLANTED}')`,
     `image.src="${PLANTED}"`,
+    `x.open("GET","${PLANTED}")`,
+    `new Request("${PLANTED}")`,
+    `fetch(new URL("${PLANTED}"))`,
+    `jsx("img",{src:"${PLANTED}"})`,
+    `({"src": '${PLANTED}'})`,
+    `e.setAttribute("src","${PLANTED}")`,
+    `e.setAttributeNS(null, 'href', '${PLANTED}')`,
   ])('an address that loads something fails even when it is listed: %s', (content) => {
     const list = [PLANTED, '//example.com/a.css', '//example.com/a.png)}'].map((a) => entry('a.js', a));
     expect(found({ 'dist/a.js': content }, list).map((p) => p.reason)).toEqual(['in a place that loads something']);
@@ -114,6 +153,13 @@ describe('addresses in the build', () => {
     expect(found({ 'dist/index.html': `<link rel="${hint}" href="/orbit/">` })).toHaveLength(1);
     expect(found({ 'src/page/a.ts': `link.rel = '${hint}';` })).toHaveLength(1);
   });
+
+  test.each(['new RTCPeerConnection()', 'new webkitRTCPeerConnection()', 'new WebTransport(u)', 'navigator.sendBeacon(u)'])(
+    'the build may not hold %s',
+    (code) => {
+      expect(found({ 'dist/a.js': code }).map((p) => p.reason)).toEqual(['a way out that the proxy may not see']);
+    },
+  );
 
   test('a missing or empty build fails', () => {
     const folder = project();
@@ -173,6 +219,11 @@ describe('boundaries in the source', () => {
     'new RTCPeerConnection()',
     'new WebTransport(url)',
     'importScripts(url)',
+    'new XMLHttpRequest()',
+    'new webkitRTCPeerConnection()',
+    'new WebSocketStream(url)',
+    `new Request('${PLANTED}')`,
+    'new Request(new URL("//example.com/a"))',
     `fetch('${PLANTED}')`,
     'fetch(new URL("//example.com/a"))',
   ])('%s fails, except in the guard', (code) => {

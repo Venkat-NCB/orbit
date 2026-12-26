@@ -8,34 +8,62 @@ const REASONS = ['namespace', 'error message', 'comment', 'licence', 'credit lin
 const GUARD = 'src/sources/guard.ts';
 const ICON = 'favicon.svg';
 
-const REST = String.raw`[^\s"'\x60<>\\\x00-\x20\x7f-\uffff]*`;
+// An address runs to white space, a quote, an angle bracket or a control byte, so that nothing after a listed
+// one, such as a backslash or a non-ASCII byte, can be left off to make it match.
+const REST = String.raw`[^\x00-\x20"'\x60<>]*`;
+const HOST = String.raw`(?:(?:[a-z0-9-]+\.)+[a-z0-9-]+|localhost\b|[a-z0-9-]+:\d+|\[[0-9a-f:.]+\])`;
+// A text scan cannot see an address that is held as base64 or put together while running. The policy tag, the
+// worker's guard and the proxy test cover those.
 const ADDRESSES = [
   new RegExp(String.raw`(?:https?|wss?):\/\/${REST}`, 'gi'),
-  // Without a scheme, only where a quote, bracket, equals sign or comma could make it an address.
-  new RegExp(String.raw`(?<=["'\x60(=]|,\s)\/\/(?:[a-z0-9-]+\.)+[a-z0-9-]+${REST}`, 'gi'),
+  // Without a scheme, only where a quote, bracket, equals sign, comma or the end of \${…} could make it one.
+  new RegExp(String.raw`(?<=["'\x60(=}]|,\s)\/\/${HOST}${REST}`, 'gi'),
+  // A bare // that the host is added to.
+  new RegExp(String.raw`(?<=["'\x60}])\/\/(?=["'\x60]|\$\{)(?:\$\{${REST})?`, 'g'),
 ];
 
 const OUTSIDE = String.raw`(?:(?:https?|wss?):)?\/\/`;
+/** A quoted outside address, also inside new URL(…) or new Request(…). */
+const LITERAL = String.raw`(?:new\s+(?:URL|Request)\s*\(\s*)?["'\x60]${OUTSIDE}`;
+const ATTRIBUTE = String.raw`(?:src|srcset|href|data|poster|xlink:href)`;
 const LOADING = [
-  String.raw`<(?:script|link|img|image|source|iframe|video|audio|embed|object|use|base)\b[^<>]*?\s(?:src|srcset|href|data|poster|xlink:href)\s*=\s*["']?\s*${OUTSIDE}`,
+  String.raw`<(?:script|link|img|image|source|iframe|video|audio|embed|object|use|base)\b[^<>]*?\s${ATTRIBUTE}\s*=\s*["']?\s*${OUTSIDE}`,
   String.raw`(?:url\(|@import\s)\s*["']?\s*${OUTSIDE}`,
-  String.raw`(?:\b(?:fetch|import|importScripts|Worker|SharedWorker|WebSocket|EventSource|sendBeacon)\s*\(|\bfrom|\bimport|\.src\s*=)\s*["'\x60]${OUTSIDE}`,
+  String.raw`(?:\b(?:fetch|import|importScripts|Request|Worker|SharedWorker|WebSocket|EventSource|sendBeacon)\s*\(|\bfrom|\bimport|\.src\s*=)\s*${LITERAL}`,
+  String.raw`\.open\s*\(\s*["'\x60][a-z]+["'\x60]\s*,\s*${LITERAL}`,
+  String.raw`(?<![\w$.])["']?(?:src|srcset)["']?\s*:\s*${LITERAL}`,
+  String.raw`\bsetAttribute(?:NS)?\s*\((?:\s*null\s*,)?\s*["'\x60]${ATTRIBUTE}["'\x60]\s*,\s*${LITERAL}`,
 ].map((source) => new RegExp(source, 'i'));
 
 const HINT = /\brel\s*=\s*["']?[^"'>]*\b(?:preconnect|dns-prefetch|prefetch|prerender)\b/i;
 const FORBIDDEN = [
-  /\bWebSocket\b/,
+  /\bWebSocket(?:Stream)?\b/,
+  /\bXMLHttpRequest\b/,
   /\bEventSource\b/,
   /\bsendBeacon\b/,
-  /\bRTCPeerConnection\b/,
+  /\b(?:webkit)?RTCPeerConnection\b/,
   /\bWebTransport\b/,
   /\bimportScripts\b/,
   /\b(?:preconnect|dns-prefetch|prefetch|prefetchDNS)\b/,
-  new RegExp(String.raw`\bfetch\s*\(\s*(?:new\s+(?:URL|Request)\s*\(\s*)?["'\x60]${OUTSIDE}`),
+  new RegExp(String.raw`\b(?:fetch|Request)\s*\(\s*${LITERAL}`),
 ];
+/** Ways out that pass no proxy, or that the library has no use for. The build holds none of them. */
+const UNSEEN = /RTCPeerConnection|WebTransport|sendBeacon/;
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|heic|tiff?|svg)$/i;
 const PICTURE_STARTS = ['\x89PNG\r\n\x1a\n', '\xff\xd8\xff', 'GIF87a', 'GIF89a'];
+
+const NAMED = { amp: '&', apos: "'", colon: ':', gt: '>', lt: '<', period: '.', quot: '"', sol: '/' };
+const ESCAPE = /\\x([\da-f]{2})|\\u([\da-f]{4})|\\u\{([\da-f]{1,6})\}|&#x([\da-f]{1,6});|&#(\d{1,7});|&([a-z]+);|\\\//gi;
+
+/** The text as a browser would read its strings: escapes and HTML entities turned into their characters. */
+const decode = (text) =>
+  text.replace(ESCAPE, (written, x, u, brace, hex, decimal, name) => {
+    if (written === '\\/') return '/';
+    if (name) return NAMED[name.toLowerCase()] ?? written;
+    const code = decimal ? Number(decimal) : parseInt(x ?? u ?? brace ?? hex, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : written;
+  });
 
 const sha256 = (content) => createHash('sha256').update(content).digest('hex');
 
@@ -86,7 +114,7 @@ function scanBuild(dist, list, fixtures) {
     if (wholeFile(name) && entries.some((e) => e.sha256 === sha256(content))) continue;
 
     // One character for each byte, so that binary files are read too.
-    const text = content.toString('latin1').replaceAll('\\/', '/');
+    const text = decode(content.toString('latin1'));
     const allowed = new Set(entries.map((e) => e.address));
     const addresses = new Set(ADDRESSES.flatMap((pattern) => text.match(pattern) ?? []));
     for (const address of addresses) {
@@ -94,6 +122,8 @@ function scanBuild(dist, list, fixtures) {
     }
     const loads = LOADING.map((pattern) => text.match(pattern)).find(Boolean);
     if (loads) problems.push({ file, address: loads[0], reason: 'in a place that loads something' });
+    const unseen = text.match(UNSEEN);
+    if (unseen) problems.push({ file, address: unseen[0], reason: 'a way out that the proxy may not see' });
     if (file.endsWith('.html') && HINT.test(text)) problems.push({ file, reason: 'a connection hint' });
   }
   return problems;

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installGuard } from '../../src/sources/guard.ts';
 
 const BLOCKED = 'Orbit blocked a request to another address';
@@ -56,6 +56,10 @@ const refused = [
 ];
 
 describe.each(callers)('the guard around %s', (_, call) => {
+  // The refusals are on purpose here.
+  beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
+  afterEach(() => vi.restoreAllMocks());
+
   it.each(refused)('refuses %s', (url) => {
     const { scope, reached } = guardedScope();
     expect(() => call(scope, url)).toThrow(BLOCKED);
@@ -70,7 +74,10 @@ describe.each(callers)('the guard around %s', (_, call) => {
 });
 
 describe('the guard', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('reads the address of a Request object', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const { scope, reached } = guardedScope();
     expect(() => scope.fetch(new Request('https://example.com/x'))).toThrow(BLOCKED);
     expect(reached).not.toHaveBeenCalled();
@@ -80,9 +87,20 @@ describe('the guard', () => {
   });
 
   it('checks every address given to importScripts', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const { scope, reached } = guardedScope();
     expect(() => scope.importScripts('/orbit/a.js', 'https://example.com/b.js')).toThrow(BLOCKED);
     expect(reached).not.toHaveBeenCalled();
+  });
+
+  it('names the refused address on the console, once', () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { scope } = guardedScope();
+    scope.fetch('/orbit/x');
+    expect(said).not.toHaveBeenCalled();
+    expect(() => scope.fetch('//example.com/x')).toThrow(BLOCKED);
+    expect(said.mock.calls).toEqual([[`${BLOCKED}: https://example.com/x`]]);
+    said.mockRestore();
   });
 
   it('installs where a function is missing', () => {

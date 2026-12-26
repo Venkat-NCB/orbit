@@ -9,7 +9,10 @@ export function installGuard(target: typeof globalThis, allowedPrefix: string): 
     const url = new URL(address, href);
     // A blob: address has the page's origin, but its path never starts with the prefix.
     if (url.origin !== origin || !url.pathname.startsWith(allowedPrefix)) {
-      throw new Error('Orbit blocked a request to another address');
+      const refusal = 'Orbit blocked a request to another address';
+      // The library may swallow the error, so the refusal is also left where a test can see it.
+      console.error(`${refusal}: ${url.href}`);
+      throw new Error(refusal);
     }
   }
 

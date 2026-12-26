@@ -68,6 +68,9 @@ const launch = (proxyPort: number): Promise<Browser> =>
     ],
   });
 
+/** What the worker's guard writes for each request it refuses. The library may swallow the error itself. */
+const REFUSAL = 'Orbit blocked a request to another address';
+
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
 async function syntheticSession(page: Page) {
@@ -98,9 +101,13 @@ async function photoSession(page: Page, started: number) {
   await button(page, 'Go on to the tasks').click({ timeout: 30_000 });
   await button(page, 'Start the task').click();
   await expect(page.getByText('Now press:')).toBeVisible();
+  // One worker, here and at the end: the app has not fallen back to reading the eyes on the page.
+  expect(page.workers()).toHaveLength(1);
+  // The task must run to its end, which it does in this time only while the face is read.
+  await expect(page.getByRole('heading', { name: /correct/ })).toBeVisible({ timeout: 90_000 });
   await page.waitForTimeout(Math.max(0, started + SESSION_MS - Date.now()));
   await expect(page.locator('.indicator')).toHaveText('Camera on');
-  await page.keyboard.press('Escape');
+  expect(page.workers()).toHaveLength(1);
   await button(page, 'Stop camera').click();
   await expect(page.locator('.indicator')).toHaveText('Camera off');
 }
@@ -122,7 +129,7 @@ test('synthetic signal and face photo: more than a minute of use contacts only O
       page.on('websocket', (socket) => seen.push(socket.url()));
       page.on('pageerror', (error) => violations.push(String(error)));
       page.on('console', (m) => {
-        if (/Content.Security.Policy/i.test(m.text())) violations.push(m.text());
+        if (/Content.Security.Policy/i.test(m.text()) || m.text().includes(REFUSAL)) violations.push(m.text());
       });
       return page;
     };
@@ -172,6 +179,8 @@ test('the recorder sees an outside request from the page and from the worker, an
     await button(page, 'Start with my camera').click();
     await expect(page.getByText('One face in view')).toBeVisible({ timeout: 30_000 });
     const [worker] = page.workers();
+    const said: string[] = [];
+    page.on('console', (m) => said.push(m.text()));
 
     // With the policy and the guard in place, the requests never leave.
     expect(await tryFetch(page, `http://${otherHost}/from-page`)).toBe('refused');
@@ -184,7 +193,9 @@ test('the recorder sees an outside request from the page and from the worker, an
         return String(error);
       }
     }, `http://${otherHost}/from-worker`);
-    expect(fromWorker).toContain('Orbit blocked a request to another address');
+    expect(fromWorker).toContain(REFUSAL);
+    // The session test hears a worker's refusals this way.
+    await expect.poll(() => said).toContain(`${REFUSAL}: http://${otherHost}/from-worker`);
     expect(outside()).toEqual([]);
 
     // import() is beyond the guard, so it shows that the worker's requests reach the recorder.
