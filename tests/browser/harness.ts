@@ -1,6 +1,8 @@
+import { openCamera } from '../../src/sources/camera.ts';
 import { startEyeModel, type EyeModel, type ModelStatus } from '../../src/sources/eyeModel.ts';
 import { toReading, type FacePoints } from '../../src/sources/eyeSignal.ts';
 import * as pictures from './pictures.ts';
+import '../../src/page/styles.css';
 
 const { FRAME } = pictures;
 
@@ -37,7 +39,7 @@ function watchModel(options?: { selfTestMs?: number }, onStatus?: (s: ModelStatu
   };
 }
 
-const harness = { watchModel, toReading, ...pictures };
+const harness = { watchModel, toReading, openCamera, ...pictures };
 
 declare global {
   interface Window {

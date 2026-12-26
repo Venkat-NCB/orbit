@@ -16,3 +16,13 @@ body {
   color: var(--ink);
   font-family: system-ui, sans-serif;
 }
+
+/* In the page but not to be seen: `display: none` can stop a video giving frames. */
+.orbit-camera {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
