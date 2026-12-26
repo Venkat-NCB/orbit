@@ -72,7 +72,6 @@ export function Dot({ target, label, evidence, pressed, closeCall, ring, onPress
     <div className="orbit" style={{ left: cx - size / 2, top: cy - size / 2, width: size, height: size }}>
       <svg {...box}>
         <circle className="orbit-path" r={radius} />
-        {!onOrbit && evidenceArc}
       </svg>
       <svg {...box} ref={turn} className="orbit-turn">
         {onOrbit && evidenceArc}
@@ -93,6 +92,8 @@ export function Dot({ target, label, evidence, pressed, closeCall, ring, onPress
           </svg>
         )}
       </div>
+      {/* Over the label, so that a tall one cannot hide it. */}
+      {!onOrbit && evidenceArc && <svg {...box}>{evidenceArc}</svg>}
     </div>
   );
 }
