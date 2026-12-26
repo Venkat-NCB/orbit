@@ -312,3 +312,172 @@ test('opens when the wake lock is refused or missing', async ({ page }) => {
   expect(await outcome(page)).toEqual({ result: 'open', problems: [] });
   expect(errors).toEqual([]);
 });
+
+interface FakeLocks {
+  /** Lock requests not yet answered. */
+  asks: (() => void)[];
+  /** Releases not yet finished. */
+  releases: (() => void)[];
+  held: boolean[];
+}
+
+declare global {
+  interface Window {
+    locks: FakeLocks;
+  }
+}
+
+/** A wake lock whose requests and releases finish only when the test says so. */
+async function openWithSlowLocks(page: Page) {
+  await open(page);
+  await page.evaluate(() => {
+    const locks: FakeLocks = { asks: [], releases: [], held: [] };
+    window.locks = locks;
+    Object.defineProperty(navigator, 'wakeLock', {
+      value: {
+        request: () =>
+          new Promise((resolve) =>
+            locks.asks.push(() => {
+              const i = locks.held.push(true) - 1;
+              resolve({
+                release: () =>
+                  new Promise<void>((done) => locks.releases.push(() => ((locks.held[i] = false), done()))),
+              });
+            }),
+          ),
+      },
+    });
+  });
+}
+
+/** Answers every waiting request and finishes every waiting release, then lists which locks are held. */
+function settleLocks(page: Page) {
+  return page.evaluate(async () => {
+    const { asks, releases, held } = window.locks;
+    for (let i = 0; i < 5; i++) {
+      for (const answer of asks.splice(0)) answer();
+      for (const finish of releases.splice(0)) finish();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return held;
+  });
+}
+
+test('releases every lock when stopped while one lock is replacing another', async ({ page }) => {
+  await openWithSlowLocks(page);
+  await page.evaluate(async () => {
+    const settle = () => new Promise((r) => setTimeout(r, 10));
+    const camera = (await window.orbit.openCamera(() => {}, () => {}))!;
+    window.locks.asks.shift()!();
+    await settle();
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.locks.asks.shift()!();
+    await settle();
+    camera.stop();
+  });
+  expect(await settleLocks(page)).toEqual([false, false]);
+});
+
+test('releases every lock when the tab returns twice before the first answer', async ({ page }) => {
+  await openWithSlowLocks(page);
+  await page.evaluate(async () => {
+    const settle = () => new Promise((r) => setTimeout(r, 10));
+    const camera = (await window.orbit.openCamera(() => {}, () => {}))!;
+    window.locks.asks.shift()!();
+    await settle();
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    for (const answer of window.locks.asks.splice(0)) answer();
+    await settle();
+    for (const finish of window.locks.releases.splice(0)) finish();
+    await settle();
+    camera.stop();
+  });
+  expect(await settleLocks(page)).toEqual([false, false, false]);
+});
+
+test('releases a lock that is granted after stop', async ({ page }) => {
+  await openWithSlowLocks(page);
+  await page.evaluate(async () => (await window.orbit.openCamera(() => {}, () => {}))!.stop());
+  expect(await settleLocks(page)).toEqual([false]);
+});
+
+test('stops the session before when the camera is opened again', async ({ page }) => {
+  await openWithSlowLocks(page);
+  const seen = await page.evaluate(async () => {
+    const problems: string[] = [];
+    let firstFrames = 0;
+    const settle = () => new Promise((r) => setTimeout(r, 100));
+    const tracksOf = (video: HTMLVideoElement) => (video.srcObject as MediaStream).getTracks();
+    const report = (p: string) => problems.push(p);
+    const first = (await window.orbit.openCamera(() => (firstFrames += 1), report))!;
+    const tracks = tracksOf(first.video);
+    for (const answer of window.locks.asks.splice(0)) answer();
+    await settle();
+    const second = (await window.orbit.openCamera(() => {}, report))!;
+    const before = firstFrames;
+    tracks.push(...tracksOf(second.video));
+    await settle();
+    second.stop();
+    return { states: tracks.map((t) => t.readyState), more: firstFrames - before, problems };
+  });
+  expect(seen).toEqual({ states: ['ended', 'ended'], more: 0, problems: [] });
+  expect(await settleLocks(page)).toEqual([false, false]);
+});
+
+test('keeps only the later call when the earlier permission arrives last', async ({ page }) => {
+  await open(page);
+  const seen = await page.evaluate(async () => {
+    const stand = navigator.mediaDevices.getUserMedia;
+    const streams = [await stand({ video: true }), await stand({ video: true })];
+    const answers: ((s: MediaStream) => void)[] = [];
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => answers.push(resolve));
+    const problems: string[] = [];
+    let firstFrames = 0;
+    const report = (p: string) => problems.push(p);
+    const settle = () => new Promise((r) => setTimeout(r, 100));
+    const states = () => streams.map((s) => s.getTracks()[0].readyState);
+    const first = window.orbit.openCamera(() => (firstFrames += 1), report);
+    const second = window.orbit.openCamera(() => {}, report);
+    answers[1](streams[1]);
+    const camera = (await second)!;
+    answers[0](streams[0]);
+    const firstResult = await first;
+    await settle();
+    const open = { states: states(), shown: camera.video.srcObject === streams[1] };
+    camera.stop();
+    return { firstResult, open, stopped: states(), firstFrames, problems };
+  });
+  expect(seen).toEqual({
+    firstResult: null,
+    open: { states: ['ended', 'live'], shown: true },
+    stopped: ['ended', 'ended'],
+    firstFrames: 0,
+    problems: [],
+  });
+});
+
+test('leaves no listener on the signal once nothing is open', async ({ page }) => {
+  await open(page);
+  const counts = await page.evaluate(async () => {
+    const { signal } = new AbortController();
+    const listeners = new Set<unknown>();
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = (...args: Parameters<typeof add>) => (listeners.add(args[1]), add(...args));
+    signal.removeEventListener = (...args: Parameters<typeof remove>) => (listeners.delete(args[1]), remove(...args));
+    const call = () => window.orbit.openCamera(() => {}, () => {}, signal);
+
+    const camera = (await call())!;
+    const whileOpen = listeners.size;
+    camera.stop();
+    const afterStop = listeners.size;
+    await call();
+    await window.orbit.openCamera(() => {}, () => {});
+    const afterReplaced = listeners.size;
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('no', 'NotAllowedError'));
+    await call();
+    return { whileOpen, afterStop, afterReplaced, afterRefusal: listeners.size };
+  });
+  expect(counts).toEqual({ whileOpen: 1, afterStop: 0, afterReplaced: 0, afterRefusal: 0 });
+});

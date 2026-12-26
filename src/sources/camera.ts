@@ -22,6 +22,9 @@ const PROBLEMS: Record<string, CameraProblem> = {
 /** A capture time further than this from the callback's own time is not on the page clock. */
 const CAPTURE_TOLERANCE_MS = 1000;
 
+/** Ends the latest opening, pending or open: only one is ever live. */
+let cancelLatest: (() => void) | undefined;
+
 /** One element for the whole session: it is never removed from the page. */
 let shared: HTMLVideoElement | undefined;
 
@@ -89,8 +92,10 @@ function keepAwake(): () => void {
     try {
       const next = await navigator.wakeLock.request('screen');
       if (stopped) return await next.release();
-      await lock?.release();
+      // Swapped with no await between, so every lock is either held here or being released.
+      const previous = lock;
       lock = next;
+      await previous?.release();
     } catch {
       // No wake lock here, or not now: the screen may dim.
     }
@@ -109,30 +114,46 @@ function keepAwake(): () => void {
 }
 
 /**
- * Opens the front camera. Resolves null after calling `onProblem`, or without calling it
- * when `signal` is aborted first. Aborting later is the same as `stop()`.
+ * Opens the front camera, first ending any earlier opening. Resolves null after calling
+ * `onProblem`, or without calling it when `signal` is aborted or a later call takes over
+ * before the camera opens. Aborting later is the same as `stop()`.
  */
 export async function openCamera(
   onFrame: (video: HTMLVideoElement, t: number) => void,
   onProblem: (p: CameraProblem) => void,
   signal?: AbortSignal,
 ): Promise<Camera | null> {
+  cancelLatest?.();
   if (signal?.aborted) return null;
   if (!navigator.mediaDevices?.getUserMedia) {
     onProblem('unsupported');
     return null;
   }
 
+  const opening = new AbortController();
+  const cancel = () => opening.abort();
+  signal?.addEventListener('abort', cancel);
+  cancelLatest = cancel;
+  const forget = () => signal?.removeEventListener('abort', cancel);
+
   const asked = navigator.mediaDevices.getUserMedia(CONSTRAINTS);
-  const aborted = new Promise<null>((resolve) => signal?.addEventListener('abort', () => resolve(null), { once: true }));
+  let giveUp = () => {};
+  const cancelled = new Promise<null>((resolve) => {
+    giveUp = () => resolve(null);
+    opening.signal.addEventListener('abort', giveUp);
+  });
   let stream: MediaStream | null;
   try {
-    stream = await Promise.race([asked, aborted]);
+    stream = await Promise.race([asked, cancelled]);
   } catch (error) {
-    if (!signal?.aborted) onProblem(PROBLEMS[(error as Error).name] ?? 'busy');
+    forget();
+    if (!opening.signal.aborted) onProblem(PROBLEMS[(error as Error).name] ?? 'busy');
     return null;
+  } finally {
+    opening.signal.removeEventListener('abort', giveUp);
   }
-  if (!stream || signal?.aborted) {
+  if (!stream || opening.signal.aborted) {
+    forget();
     // The answer may still be on its way; a camera that opens now is closed at once.
     asked.then(endTracks, () => {});
     return null;
@@ -150,9 +171,9 @@ export async function openCamera(
     stopFrames();
     letSleep();
     endTracks(stream);
-    // A later opening may have taken the element over.
-    if (video.srcObject === stream) video.srcObject = null;
-    signal?.removeEventListener('abort', stop);
+    video.srcObject = null;
+    opening.signal.removeEventListener('abort', stop);
+    forget();
   };
   const onEnded = () => {
     if (stopped) return;
@@ -160,7 +181,7 @@ export async function openCamera(
     onProblem('ended');
   };
   for (const track of stream.getTracks()) track.addEventListener('ended', onEnded);
-  signal?.addEventListener('abort', stop);
+  opening.signal.addEventListener('abort', stop);
 
   return { video, stop };
 }
