@@ -5,6 +5,7 @@ import { measure } from '../../src/engine/measure.ts';
 import type { Measurement, Path, Reading, Target } from '../../src/engine/types.ts';
 import { parseRaw, rawExport, resultsCsv, type Recording, type RunInfo } from '../../src/lab/csv.ts';
 import { replay } from '../../src/lab/replay.ts';
+import { toReading } from '../../src/sources/eyeSignal.ts';
 import { createTaskRun, LABELS, planTask, type TaskKind, type TrialRow } from '../../src/lab/trials.ts';
 import { followSignal } from '../../src/sources/synthetic.ts';
 
@@ -49,7 +50,12 @@ const reading = (target: Target, t: number, travel: number): Reading =>
   followSignal({ ...signal, path: target, travel, from: t, to: t + 1, seed: Math.round(t) })[0];
 
 /** A live run on a synthetic signal, recorded as the page records it. */
-function live(task: TaskKind, gaze: (prompt: number, named: string | null) => string | null, stopAt = Infinity) {
+function live(
+  task: TaskKind,
+  gaze: (prompt: number, named: string | null) => string | null,
+  stopAt = Infinity,
+  lost: (prompt: number, movingMs: number) => boolean = () => false,
+) {
   const plan = planTask(task, 4, 3);
   const engine = createEngine(STARTING, measured());
   const run = createTaskRun(plan, START);
@@ -71,7 +77,9 @@ function live(task: TaskKind, gaze: (prompt: number, named: string | null) => st
       break;
     }
     const at = gaze(prompt, run.tick(t).named);
-    const r = reading(targets.find(({ id }) => id === at) ?? targets[0], t, at === null ? 0 : 1);
+    const r = lost(prompt, t - targets[0].startTime)
+      ? toReading([], t, { width: 640, height: 480 }, measured().openLevel)
+      : reading(targets.find(({ id }) => id === at) ?? targets[0], t, at === null ? 0 : 1);
     readings.push(r);
     const { press } = engine.read(r);
     const view = press === null ? run.tick(t) : run.press(press, t);
@@ -121,26 +129,26 @@ function records(text: string): Record<string, string>[] {
 
 const row: TrialRow = { prompt: 1, named: 'Music', pressed: 'Lights', outcome: 'wrong', timeMs: 1500 };
 
-describe('results CSV', () => {
-  it('keeps a note with a formula, a comma, quotes and a line break intact and inert', () => {
+describe('synthetic results CSV', () => {
+  it('synthetic: keeps a note with a formula, a comma, quotes and a line break intact and inert', () => {
     const note = '=1+1, "bright"\nsecond line';
     const text = resultsCsv([{ info: { ...info, note }, rows: [row] }]);
     expect(records(text)[0].note).toBe(`'${note}`);
   });
 
-  it.each(['=', '+', '-', '@', '\t', '\r'])('guards a text cell that begins with %j', (start) => {
+  it.each(['=', '+', '-', '@', '\t', '\r'])('synthetic: guards a text cell that begins with %j', (start) => {
     const text = resultsCsv([{ info: { ...info, note: `${start}x` }, rows: [row] }]);
     expect(records(text)[0].note).toBe(`'${start}x`);
   });
 
-  it('starts with a byte order mark and ends every line with CRLF', () => {
+  it('synthetic: starts with a byte order mark and ends every line with CRLF', () => {
     const text = resultsCsv([{ info, rows: [row] }]);
     expect(text.startsWith('\uFEFF')).toBe(true);
     expect(text.endsWith('\r\n')).toBe(true);
     expect(text.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
   });
 
-  it('has a column for every field the spec lists, and says synthetic', () => {
+  it('synthetic: has a column for every field the spec lists, and says synthetic', () => {
     const [only] = records(resultsCsv([{ info, rows: [row] }]));
     expect(only).toEqual({
       'run id': 'run-1',
@@ -173,13 +181,13 @@ describe('results CSV', () => {
     });
   });
 
-  it('still exports a read task with no presses, as one row with no outcome', () => {
+  it('synthetic: still exports a read task with no presses, as one row with no outcome', () => {
     const rows = records(resultsCsv([{ info: { ...info, task: 'read' }, rows: [] }]));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ task: 'read', 'prompt number': '', outcome: '' });
   });
 
-  it('leaves missing numbers empty and keeps negative numbers as numbers', () => {
+  it('synthetic: leaves missing numbers empty and keeps negative numbers as numbers', () => {
     const odd: RunInfo = {
       ...info,
       readingsPerSecond: NaN,
@@ -199,14 +207,14 @@ describe('results CSV', () => {
   });
 });
 
-describe('raw export', () => {
+describe('synthetic raw export', () => {
   const { rec } = live('press', mixed, START + 5000);
 
-  it('reads back what it wrote', () => {
+  it('synthetic: reads back what it wrote', () => {
     expect(parseRaw(rawExport([rec, rec]))).toEqual([rec, rec]);
   });
 
-  it('rejects another version in plain words', () => {
+  it('synthetic: rejects another version in plain words', () => {
     const other = rawExport([{ ...rec, version: 2 as 1 }]);
     expect(() => parseRaw(other)).toThrow('This file was made by a different version of Orbit.');
   });
@@ -218,14 +226,8 @@ describe('raw export', () => {
     '[{"version":1}]',
     JSON.stringify([{ ...rec, readings: [{}] }]),
     JSON.stringify([{ ...rec, events: [{ t: 1 }] }]),
-  ])('rejects %#, which is not a raw export, in plain words', (text) => {
+  ])('synthetic: rejects %#, which is not a raw export, in plain words', (text) => {
     expect(() => parseRaw(text)).toThrow('This file is not an Orbit raw export.');
-  });
-
-  it('keeps a file readable when a reading held a number that JSON cannot', () => {
-    const readings = [{ ...rec.readings[0], x: NaN }, ...rec.readings.slice(1)];
-    const [back] = parseRaw(rawExport([{ ...rec, readings }]));
-    expect(replay(back, STARTING).rows).toEqual(replay(rec, STARTING).rows);
   });
 });
 
@@ -321,6 +323,36 @@ describe('synthetic replay', () => {
       { prompt: 1, named: LABELS[0], outcome: 'correct' },
       { prompt: 1, named: LABELS[0], outcome: 'interrupted' },
     ]);
+  });
+
+  it('synthetic: a number JSON cannot hold makes its reading unusable, and the file stays readable', () => {
+    // The reading that completed the first live press.
+    const pressedAt = press.rec.events[0].t + 2000 + press.rows[0].timeMs!;
+    const at = press.rec.readings.findIndex((r) => Math.abs(r.t - pressedAt) < 1);
+    const changed = (over: Partial<Reading>) =>
+      ({ ...press.rec, readings: press.rec.readings.map((r, i) => (i === at ? { ...r, ...over } : r)) });
+
+    const [back] = parseRaw(rawExport([changed({ x: NaN })]));
+    const result = replay(back, STARTING);
+    expect(result).toEqual(replay(changed({ usable: false }), STARTING));
+    // Without that reading the press comes after the live one, so the prompt cannot be judged.
+    expect(press.rows[0].outcome).toBe('correct');
+    expect(result.cutShort).toEqual([1]);
+  });
+
+  it('synthetic: readings of a lost face replay as they were live', () => {
+    // A short loss on the first prompt, which keeps the evidence, and a long one on the second, which clears it.
+    const lost = (prompt: number, movingMs: number) =>
+      (prompt === 1 && movingMs >= 1200 && movingMs < 1400) || (prompt === 2 && movingMs >= 1200 && movingMs < 1900);
+    const { rec, rows } = live('press', (_, named) => named, Infinity, lost);
+    const gone = rec.readings.filter((r) => !r.usable);
+    expect(gone.length).toBeGreaterThan(20);
+    expect(gone.every((r) => r.openness === 0 && !r.blink)).toBe(true);
+    expect(rows[1].timeMs!).toBeGreaterThan(rows[2].timeMs! + 500);
+
+    const result = replay(parseRaw(rawExport([rec]))[0], STARTING);
+    expect(result.rows).toEqual(rows);
+    expect(result.cutShort).toEqual([]);
   });
 
   it('synthetic: a recording that cannot be measured gives the reason and no rows', () => {

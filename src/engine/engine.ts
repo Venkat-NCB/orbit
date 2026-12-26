@@ -19,6 +19,15 @@ export const STARTING: EngineConfig = {
   smoothing: { kind: 'average', ms: 100 },
 };
 
+/** The lap that STARTING's fill and drain times are for. */
+const STARTING_LAP_MS = 3000;
+
+/** The engine uses the times it is given, so its caller fits them to the lap. */
+export function scaledForLap(config: EngineConfig, lapMs: number): EngineConfig {
+  const by = lapMs / STARTING_LAP_MS;
+  return { ...config, fillMs: config.fillMs * by, drainMs: config.drainMs * by };
+}
+
 const MIN_READINGS = 8;
 const MIN_SPAN = 0.9;
 const RATE_OVER_MS = 2000;

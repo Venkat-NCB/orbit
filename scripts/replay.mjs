@@ -1,13 +1,10 @@
 // Replays a raw export through the engine once for each setting to compare.
 // Use: node --experimental-strip-types scripts/replay.mjs <file>
 import { readFileSync } from 'node:fs';
-import { STARTING } from '../src/engine/engine.ts';
+import { scaledForLap, STARTING } from '../src/engine/engine.ts';
 import { parseRaw } from '../src/lab/csv.ts';
 import { replay } from '../src/lab/replay.ts';
 import { summarise } from '../src/lab/trials.ts';
-
-/** STARTING's fill and drain times are for this lap; the engine leaves the scaling to its caller. */
-const LAP_MS = 3000;
 
 const SETTINGS = [
   ['starting values', {}],
@@ -29,22 +26,16 @@ function read(file) {
   return parseRaw(readFileSync(file, 'utf8'));
 }
 
-/** Runs of the same task and dot count are added up; synthetic ones are never mixed with others. */
+/** Runs of the same task, dot count and input source are added up. */
 function group(recordings) {
   const groups = new Map();
   const ordered = [...recordings].sort((a, b) => TASKS.indexOf(a.info.task) - TASKS.indexOf(b.info.task));
   for (const rec of ordered) {
     const { task, dots, source } = rec.info;
-    const name = `${task}, ${dots} dots${source === 'synthetic' ? ', synthetic' : ''}`;
+    const name = `${task}, ${dots} dots, ${source}`;
     groups.set(name, [...(groups.get(name) ?? []), rec]);
   }
   return groups;
-}
-
-function scale(rec, over) {
-  const config = { ...STARTING, ...over };
-  const by = rec.info.lapMs / LAP_MS;
-  return { ...config, fillMs: config.fillMs * by, drainMs: config.drainMs * by };
 }
 
 function score(recordings, over) {
@@ -52,19 +43,24 @@ function score(recordings, over) {
   let measured = 0;
   let cutShort = 0;
   let interrupted = 0;
+  const failures = [];
   for (const rec of recordings) {
-    const result = replay(rec, scale(rec, over));
-    if ('failed' in result.measurement) continue;
+    const result = replay(rec, scaledForLap({ ...STARTING, ...over }, rec.info.lapMs));
+    if ('failed' in result.measurement) {
+      failures.push(result.measurement.failed);
+      continue;
+    }
     measured += 1;
     cutShort += result.cutShort.length;
     const summary = summarise(result.rows, { kind: rec.info.task, dots: rec.info.dots });
     for (const key of Object.keys(sum)) sum[key] += summary[key];
     if (summary.interrupted) interrupted += 1;
   }
-  if (measured === 0) return { counts: 'not measured', cutShort: '' };
+  const unmeasured = `${failures.length} not measured: ${[...new Set(failures)].join(', ')}`;
+  if (measured === 0) return { counts: unmeasured, cutShort: '' };
   const notes = [
     interrupted && `${interrupted} interrupted`,
-    measured < recordings.length && `${recordings.length - measured} not measured`,
+    failures.length && unmeasured,
   ].filter(Boolean);
   const counts = Object.values(sum).join(' / ') + (notes.length ? ` (${notes.join(', ')})` : '');
   return { counts, cutShort: String(cutShort) };

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { layout } from '../../src/engine/dots.ts';
-import { createEngine, STARTING } from '../../src/engine/engine.ts';
+import { createEngine, scaledForLap, STARTING } from '../../src/engine/engine.ts';
 import { measure } from '../../src/engine/measure.ts';
 import type { EngineConfig, EngineOutput, Measurement, Path, Reading, Target } from '../../src/engine/types.ts';
 import { followSignal } from '../../src/sources/synthetic.ts';
@@ -432,5 +432,14 @@ describe('synthetic engine rules', () => {
   it('synthetic: the first second of a half-lap window is not called a weak signal', () => {
     const outputs = run(dots(6), still({ to: 5000 }), HALF_LAP);
     expect(outputs.some((o) => o.state === 'weak-signal')).toBe(false);
+  });
+});
+
+describe('scaledForLap', () => {
+  it('scales fill and drain times with the lap and leaves the rest', () => {
+    expect(scaledForLap(STARTING, 4500)).toEqual({ ...STARTING, fillMs: 1500, drainMs: 1500 });
+    expect(scaledForLap({ ...STARTING, fillMs: 1500, holdMs: 300 }, 2000)).toEqual(
+      { ...STARTING, fillMs: 1000, drainMs: STARTING.drainMs * (2000 / 3000), holdMs: 300 },
+    );
   });
 });
