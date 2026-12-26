@@ -1,9 +1,9 @@
+import { STARTING } from '../engine/engine.ts';
 import type { Reading } from '../engine/types.ts';
 import type { Recording } from './csv.ts';
 
-/** A reading speaks for the time since the one before it, but for no longer than this: a gap is time unseen. */
+/** A reading speaks for the time since the one before it, but for this long at most. The rest of a longer gap is time unseen. */
 const SPEAKS_FOR_MS = 250;
-const FACE_LOST_MS = 1000;
 
 export interface Seen {
   /** The share of the time with moving dots in which the eyes could be read, or null if no dot moved. */
@@ -46,12 +46,13 @@ export function eyesSeen(readings: Reading[], events: Recording['events'], hasPr
     const readable = r.usable && !r.blink;
     if (readable) goneSince = null;
     else goneSince ??= r.t;
-    if (readable && r.t - before <= SPEAKS_FOR_MS) {
+    if (readable) {
+      const from = Math.max(before, r.t - SPEAKS_FOR_MS);
       for (let i = at; i < stretches.length && stretches[i].from < r.t; i++) {
-        seen += Math.max(0, Math.min(r.t, stretches[i].to) - Math.max(before, stretches[i].from));
+        seen += Math.max(0, Math.min(r.t, stretches[i].to) - Math.max(from, stretches[i].from));
       }
     }
-    if (goneSince !== null && r.t - goneSince >= FACE_LOST_MS) {
+    if (goneSince !== null && r.t - goneSince >= STARTING.faceLostMs) {
       const during = stretches.find(({ from, to }) => r.t >= from && r.t <= to);
       if (during) lost.add(during.prompt);
     }

@@ -1,15 +1,17 @@
 import type { EngineOutput } from '../engine/types.ts';
 
-export type InterruptReason = 'hidden' | 'camera-lost' | 'camera-off' | 'paused' | 'resized' | 'eye-reader' | 'left';
+export type InterruptReason = 'hidden' | 'camera-lost' | 'camera-off' | 'paused' | 'resized' | 'eye-reader' | 'left' | 'stood-still';
+
+const FACE_LOST = 'I can’t see your face. Paused.';
 
 /** In whole tens, rounded down, so that it never says full before the press. */
-const percent = (level: number) => Math.floor(level * 10 + 1e-6) * 10;
+const wholeTens = (level: number) => Math.floor(level * 10 + 1e-6) * 10;
 
 /** The line for one engine output, or null when the line should not change. */
 export function engineLine(out: EngineOutput, seen: { lastFollowed: string | null; faces: number }): string | null {
   switch (out.state) {
     case 'following':
-      return `Following ${out.leader}. Ring ${percent(out.evidence[out.leader!])}% full.`;
+      return `Following ${out.leader}. Ring ${wholeTens(out.evidence[out.leader!])}% full.`;
     case 'close-call': {
       const [first, second] = closest(out);
       return `${first} or ${second}? Too close to call.`;
@@ -19,9 +21,9 @@ export function engineLine(out: EngineOutput, seen: { lastFollowed: string | nul
     case 'head-moving':
       return 'Your head is moving. Try keeping it still.';
     case 'lost-match':
-      return `${seen.lastFollowed} reached ${percent(out.lostAt ?? 0)}%, then I lost the match.`;
+      return `${seen.lastFollowed} reached ${wholeTens(out.lostAt ?? 0)}%, then I lost the match.`;
     case 'face-lost':
-      return 'I can’t see your face. Paused.';
+      return FACE_LOST;
     case 'blink':
     case 'paused':
       return null;
@@ -69,9 +71,20 @@ export const INTERRUPTED: Record<InterruptReason, string> = {
   resized: 'the window changed size',
   'eye-reader': 'the eye reader had to restart',
   left: 'you opened another page',
+  'stood-still': 'this page stood still for a while',
 };
 
 export const interruptedLine = (reason: InterruptReason) => `Task interrupted: ${INTERRUPTED[reason]}.`;
+
+/**
+ * What is read out: presses and changes of state. The filling ring is not, because it would never stop talking.
+ * A lost face comes before all else, because then nothing the visitor does with their eyes can work.
+ */
+export function spokenLine(status: string, byHand: boolean): string {
+  if (status === FACE_LOST) return status;
+  if (byHand) return 'Pressed by hand, so not counted.';
+  return / on\.$|^(Camera|The camera|Paused|Task|Restarting)/.test(status) ? status : '';
+}
 
 const HOLD_MS = 1000;
 const sameMessage = (a: string, b: string) => a.replace(/\d+/g, '') === b.replace(/\d+/g, '');

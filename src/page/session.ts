@@ -8,7 +8,7 @@ import {
 } from '../lab/csv.ts';
 import { eyesSeen } from '../lab/seen.ts';
 import {
-  createTaskRun, LABELS, planTask, STILL_MS, summarise,
+  ANSWER_MS, createTaskRun, LABELS, planTask, STILL_MS, summarise,
   type TaskKind, type TaskPlan, type TaskView, type TrialRow,
 } from '../lab/trials.ts';
 import type { Camera, CameraProblem, openCamera } from '../sources/camera.ts';
@@ -135,6 +135,8 @@ const SYNTHETIC_MS = 33;
 const PICTURE_MS = 2000;
 /** A camera may take longer than that over its first picture. */
 const FIRST_PICTURE_MS = 8000;
+/** A page that stood still this long, as when the computer sleeps, has cost a prompt all of its answer time. */
+const STOOD_STILL_MS = ANSWER_MS;
 const SLOW_ANSWER_MS = 5000;
 const STALLED_MS = 1000;
 const NO_FACE_MS = 8000;
@@ -256,6 +258,8 @@ export function createSession(deps: SessionDeps) {
   /** Changes when the pictures so far are no longer wanted, so that one still being taken can be told. */
   let batch = 0;
   let lastPicture: number | null = null;
+  /** When the regular check should next run. */
+  let checkDue = Infinity;
   let lastReading = 0;
   let noFaceSince: number | null = null;
   const rolling = { pictures: createRollingRate(), answers: createRollingRate(), readings: createRollingRate() };
@@ -709,7 +713,19 @@ export function createSession(deps: SessionDeps) {
 
   // The checks that must not wait for a reading
 
+  /** Time in which the page itself stood still, and so ran its check late, is not time without pictures. */
+  function allowForLateness() {
+    const now = deps.now();
+    const late = now - checkDue;
+    if (late <= 0 || deps.hidden()) return;
+    checkDue = now;
+    if (lastPicture !== null) lastPicture += late;
+    askedAt += late;
+    if (late >= STOOD_STILL_MS) interruptAny('stood-still');
+  }
+
   function checkPictures() {
+    allowForLateness();
     if (state.get().camera !== 'on' || deps.hidden()) return;
     const gone = lastPicture === null ? deps.now() - askedAt > FIRST_PICTURE_MS : deps.now() - lastPicture > PICTURE_MS;
     if (gone) cameraLost();
@@ -719,6 +735,7 @@ export function createSession(deps: SessionDeps) {
     const now = deps.now();
     if (state.get().camera === 'asking' && now - askedAt >= SLOW_ANSWER_MS) state.set({ slowAnswer: true });
     checkPictures();
+    checkDue = now + CHECK_MS;
     if (deps.hidden()) return;
     if (job?.run && !job.stalled && now - lastReading > STALLED_MS) {
       job.stalled = true;
@@ -767,6 +784,7 @@ export function createSession(deps: SessionDeps) {
     synthetic,
     /** Starts the regular checks. Returns a function that ends them, the camera and the model. */
     open(): () => void {
+      checkDue = deps.now() + CHECK_MS;
       const stopChecks = deps.every(CHECK_MS, check);
       return () => {
         stopChecks();
@@ -803,6 +821,7 @@ export function createSession(deps: SessionDeps) {
       resetRate();
     },
     tabShown() {
+      checkDue = deps.now() + CHECK_MS;
       if (lastPicture !== null) lastPicture = deps.now();
       else askedAt = deps.now();
       lastReading = deps.now();

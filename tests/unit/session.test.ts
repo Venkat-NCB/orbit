@@ -296,7 +296,7 @@ describe('a task that is interrupted', () => {
       s.cam.pictures = false;
       await s.pass(2500);
     }],
-    ['the computer slept, and the next picture comes first', 'camera-lost', async (s) => {
+    ['the computer slept, and the next picture comes first', 'stood-still', async (s) => {
       s.jump(60_000);
       await s.cam.onFrame!({} as HTMLVideoElement, s.now());
     }],
@@ -329,6 +329,46 @@ describe('a task that is interrupted', () => {
       expect(at(s.session).runs).toHaveLength(1);
     });
   }
+});
+
+describe('a page that stood still', () => {
+  test('for three seconds has not lost its camera, whether a picture or the check comes first', async () => {
+    for (const first of ['picture', 'check']) {
+      const s = setUp();
+      await inTask(s);
+      if (first === 'picture') {
+        s.jump(3000);
+        await s.cam.onFrame!({} as HTMLVideoElement, s.now());
+      } else {
+        s.tick(3000);
+      }
+      await s.pass(500);
+      expect(at(s.session), first).toMatchObject({ camera: 'on', step: 'running', interrupted: null });
+    }
+  });
+
+  test('has still lost its camera if no picture comes for two seconds of its own time', async () => {
+    const s = setUp();
+    await inTask(s);
+    s.cam.pictures = false;
+    s.tick(3000);
+    await s.pass(1500);
+    expect(at(s.session).camera).toBe('on');
+    await s.pass(1000);
+    expect(at(s.session)).toMatchObject({ camera: 'lost', interrupted: 'camera-lost' });
+  });
+
+  test('gives a camera its full time over the first picture', async () => {
+    const s = setUp();
+    s.cam.pictures = false;
+    await s.session.turnOn();
+    await s.pass(1000);
+    s.tick(9000);
+    await s.pass(6000);
+    expect(at(s.session).camera).toBe('on');
+    await s.pass(2000);
+    expect(at(s.session).camera).toBe('lost');
+  });
 });
 
 test('stopping the camera ends camera and model, and keeps the measurement for the next start', async () => {
@@ -876,7 +916,8 @@ describe('how long the eyes were seen', () => {
     s.eyes.look = (t) => (t % 2000 < 1000 ? [face(0, 0)] : null);
     s.session.startTask();
     await s.pass(70_000, done(s));
-    expect(seenIn(s).info.eyesSeen).toBeCloseTo(0.5, 1);
+    // After each gap, one reading speaks for a quarter of a second.
+    expect(seenIn(s).info.eyesSeen).toBeCloseTo(0.62, 1);
   });
 
   test('shut eyes are not seen', async () => {

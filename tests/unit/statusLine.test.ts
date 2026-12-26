@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { EngineOutput, State } from '../../src/engine/types.ts';
-import { createStatusHold, engineLine, frameLine, interruptedLine, pressedLine } from '../../src/page/statusLine.ts';
+import { createStatusHold, engineLine, frameLine, interruptedLine, pressedLine, spokenLine } from '../../src/page/statusLine.ts';
 
 const out = (state: State, over: Partial<EngineOutput> = {}): EngineOutput => ({
   t: 0,
@@ -77,6 +77,16 @@ test('an interruption says so and gives the reason', () => {
   expect(interruptedLine('hidden')).toBe('Task interrupted: the tab was hidden.');
   expect(interruptedLine('camera-lost')).toBe('Task interrupted: the camera stopped.');
   expect(interruptedLine('resized')).toBe('Task interrupted: the window changed size.');
+});
+
+test('what is read out: a press by hand never hides that the face is lost', () => {
+  const lost = 'I can’t see your face. Paused.';
+  expect(spokenLine(lost, true)).toBe(lost);
+  expect(spokenLine(lost, false)).toBe(lost);
+  expect(spokenLine('Following Lights. Ring 40% full.', true)).toBe('Pressed by hand, so not counted.');
+  expect(spokenLine('Following Lights. Ring 40% full.', false)).toBe('');
+  expect(spokenLine('Lights on.', false)).toBe('Lights on.');
+  expect(spokenLine('Camera off.', false)).toBe('Camera off.');
 });
 
 describe('holding a message', () => {
