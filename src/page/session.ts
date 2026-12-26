@@ -151,13 +151,14 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 const sameLevels = (a: Record<string, number>, b: Record<string, number>) =>
   sameList(Object.keys(a), Object.keys(b)) && Object.keys(a).every((id) => a[id] === b[id]);
 
-function ratesOf(readings: Reading[], pictures: Pictures): Rates {
+function ratesOf(readings: Reading[], pictures: Pictures, path: Rates['path']): Rates {
   const seconds = readings.length < 2 ? Infinity : (readings[readings.length - 1].t - readings[0].t) / 1000;
   const perSecond = (count: number) => Math.max(0, count - 1) / seconds;
   return {
     picturesPerSecond: pictures.rate(),
     answersPerSecond: perSecond(readings.length),
     readingsPerSecond: perSecond(readings.filter((r) => r.usable).length),
+    path,
   };
 }
 
@@ -507,7 +508,6 @@ export function createSession(deps: SessionDeps) {
       build: deps.build,
       source: synthetic ? 'synthetic' : 'eyes',
       browser: deps.browser,
-      path: modelPath,
       ...rates,
       lapMs,
       radiusPx,
@@ -518,7 +518,7 @@ export function createSession(deps: SessionDeps) {
     const { startAngle, direction, lapMs, startTime, radius } = target;
     const path = { startAngle, direction, lapMs, startTime };
     const result = measure(rest, follow, path, STARTING.smoothing);
-    const rates = ratesOf(follow, pictures);
+    const rates = ratesOf(follow, pictures, modelPath);
     measuring = null;
     if ('failed' in result) {
       const { failedMeasurements } = state.get();
@@ -670,7 +670,7 @@ export function createSession(deps: SessionDeps) {
     const { path, rest, follow, result, radius } = j.measured;
     const run: Run = {
       info: {
-        ...originOf(`run ${runs.length + 1}`, ratesOf(j.readings, j.pictures), path, radius),
+        ...originOf(`run ${runs.length + 1}`, ratesOf(j.readings, j.pictures, modelPath), path, radius),
         task: j.plan.kind,
         dots: j.plan.dots,
         eyesSeen: seen.share,
@@ -770,6 +770,7 @@ export function createSession(deps: SessionDeps) {
     picturesPerSecond: rolling.pictures.rate(now),
     answersPerSecond: rolling.answers.rate(now),
     readingsPerSecond: rolling.readings.rate(now),
+    path: modelPath,
   });
 
   function showRate(now: number) {

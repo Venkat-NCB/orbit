@@ -536,6 +536,21 @@ describe('what a failed measurement leaves behind', () => {
     expect(failedText(failed, info)).not.toMatch(/light|computer/);
   });
 
+  test('does not name the light alone when the model on the page itself held up the pictures', async () => {
+    const s = setUp();
+    await s.session.turnOn();
+    s.eyes.onStatus!({ kind: 'ready', path: 'main page' });
+    s.eyes.look = obedient(s);
+    let pictures = 0;
+    const deliver = s.cam.onFrame!;
+    s.cam.onFrame = (video, t) => (pictures++ % 5 ? undefined : deliver(video, t));
+    await s.pass(1500);
+    await failedOnce(s);
+    const { failedMeasurements: [{ failed, info }] } = at(s.session);
+    expect(info).toMatchObject({ path: 'main page' });
+    expect(failedText(failed, info)).toMatch(/or closing other programs/);
+  });
+
   test('says synthetic when the eyes were made up', async () => {
     // Made-up eyes that give two readings a second.
     const s = setUp({ input: 'synthetic' }, 500);

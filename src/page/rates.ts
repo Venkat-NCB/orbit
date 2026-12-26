@@ -5,16 +5,18 @@ export const ENOUGH_A_SECOND = 20;
 const ROLLING_MS = 2000;
 const TOO_SOON_MS = 1000;
 
-export type Known = { [Name in keyof Rates]: number | null };
-type Cause = 'light' | 'computer' | 'unseen';
+export type Known = Pick<Rates, 'path'> & { [Name in Exclude<keyof Rates, 'path'>]: number | null };
+type Cause = 'light' | 'light or computer' | 'computer' | 'unseen';
 
 const WHAT: Record<Cause, string> = {
   light: `Fewer than ${ENOUGH_A_SECOND} camera pictures a second.`,
+  'light or computer': `Fewer than ${ENOUGH_A_SECOND} camera pictures a second.`,
   computer: `Fewer than ${ENOUGH_A_SECOND} eye readings a second.`,
   unseen: `Your eyes were found in fewer than ${ENOUGH_A_SECOND} pictures a second.`,
 };
 const ADVICE: Record<Cause, string> = {
   light: 'More light on your face may help.',
+  'light or computer': 'More light on your face, or closing other programs, may help.',
   computer: 'This computer is busy. Closing other programs and plugging the laptop in may help.',
   unseen: 'More light, and keeping your whole face in view, may help.',
 };
@@ -22,9 +24,12 @@ const ADVICE: Record<Cause, string> = {
 /** As shown, so that no warning stands beside a 20. */
 const low = (rate: number | null) => rate !== null && Math.round(rate) < ENOUGH_A_SECOND;
 
-/** Why the eyes are read too seldom, if they are. A camera slows down in poor light, and does so before anything else can. */
-export function slowCause({ picturesPerSecond, answersPerSecond, readingsPerSecond }: Known): Cause | null {
-  if (low(picturesPerSecond)) return 'light';
+/**
+ * Why the eyes are read too seldom, if they are. A camera slows down in poor light, and does so before anything else can.
+ * But a model that runs on the page itself also holds up the pictures, and Safari doesn't count those that it left out.
+ */
+export function slowCause({ picturesPerSecond, answersPerSecond, readingsPerSecond, path }: Known): Cause | null {
+  if (low(picturesPerSecond)) return path === 'main page' ? 'light or computer' : 'light';
   if (low(answersPerSecond)) return 'computer';
   return low(readingsPerSecond) ? 'unseen' : null;
 }

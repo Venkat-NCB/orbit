@@ -12,6 +12,8 @@ export interface Rates {
   answersPerSecond: number;
   /** Pictures it found the eyes in. */
   readingsPerSecond: number;
+  /** Where the eye model ran. */
+  path: 'worker' | 'main page' | 'none';
 }
 
 /** What is known of every recording. */
@@ -20,7 +22,6 @@ export interface Origin extends Rates {
   build: string;
   source: 'eyes' | 'synthetic';
   browser: string;
-  path: 'worker' | 'main page' | 'none';
   lapMs: number;
   radiusPx: number;
 }

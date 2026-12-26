@@ -20,7 +20,7 @@ export function engineLine(out: EngineOutput, seen: { lastFollowed: string | nul
       return `${first} or ${second}? Too close to call.`;
     }
     case 'weak-signal':
-      return `${slowCause(seen.rates) === 'computer' ? TOO_SELDOM : UNCLEAR} ${adviceFor(seen.rates)}`;
+      return `${slowCause(seen.rates)?.includes('computer') ? TOO_SELDOM : UNCLEAR} ${adviceFor(seen.rates)}`;
     case 'head-moving':
       return 'Your head is moving. Try keeping it still.';
     case 'lost-match':

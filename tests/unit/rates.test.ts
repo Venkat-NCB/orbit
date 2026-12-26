@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import { adviceFor, createMeter, createRollingRate, slowCause, slowText } from '../../src/page/rates.ts';
 
-const rates = (pictures: number | null, answers: number | null, readings: number | null) => ({
+const rates = (pictures: number | null, answers: number | null, readings: number | null, path: 'worker' | 'main page' = 'worker') => ({
   picturesPerSecond: pictures,
   answersPerSecond: answers,
   readingsPerSecond: readings,
+  path,
 });
 
 describe('why readings are few', () => {
@@ -19,6 +20,13 @@ describe('why readings are few', () => {
     for (const slow of [rates(15, 15, 15), rates(15, 8, 0), rates(19.4, 19.4, 19.4)]) {
       expect(slowText(slow)).toBe('Fewer than 20 camera pictures a second. More light on your face may help.');
     }
+  });
+
+  test('few pictures are not put down to the light alone when the model holds up the page that takes them', () => {
+    expect(slowText(rates(8, 7, 7, 'main page'))).toBe(
+      'Fewer than 20 camera pictures a second. More light on your face, or closing other programs, may help.',
+    );
+    expect(slowCause(rates(30, 7, 7, 'main page'))).toBe('computer');
   });
 
   test('a computer that cannot keep up with the camera is not put down to the light', () => {

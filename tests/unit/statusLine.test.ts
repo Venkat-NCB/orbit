@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { EngineOutput, State } from '../../src/engine/types.ts';
+import type { Known } from '../../src/page/rates.ts';
 import { createStatusHold, engineLine, frameLine, interruptedLine, pressedLine, spokenLine } from '../../src/page/statusLine.ts';
 
 const out = (state: State, over: Partial<EngineOutput> = {}): EngineOutput => ({
@@ -16,9 +17,9 @@ const out = (state: State, over: Partial<EngineOutput> = {}): EngineOutput => ({
   ...over,
 });
 
-const FAST = { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30 };
+const FAST = { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, path: 'worker' as const };
 
-const line = (o: EngineOutput, over: { lastFollowed?: string | null; faces?: number; rates?: typeof FAST } = {}) =>
+const line = (o: EngineOutput, over: { lastFollowed?: string | null; faces?: number; rates?: Known } = {}) =>
   engineLine(o, { lastFollowed: null, faces: 1, rates: FAST, ...over });
 
 describe('what the engine says, in the words of the spec', () => {
@@ -48,6 +49,9 @@ describe('what the engine says, in the words of the spec', () => {
     const weak = (over: Partial<typeof FAST>) => line(out('weak-signal'), { rates: { ...FAST, ...over } });
     expect(weak({ picturesPerSecond: 7, answersPerSecond: 7, readingsPerSecond: 7 })).toBe(
       'I can’t see your eyes clearly. More light on your face may help.',
+    );
+    expect(line(out('weak-signal'), { rates: { ...FAST, picturesPerSecond: 7, path: 'main page' } })).toBe(
+      'I can’t read your eyes often enough. More light on your face, or closing other programs, may help.',
     );
     expect(weak({ answersPerSecond: 7, readingsPerSecond: 7 })).toBe(
       'I can’t read your eyes often enough. This computer is busy. Closing other programs and plugging the laptop in may help.',
