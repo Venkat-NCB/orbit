@@ -5,7 +5,7 @@ import { measure } from '../../src/engine/measure.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
 import { replay } from '../../src/lab/replay.ts';
 import { createSession, type Session, type SessionDeps } from '../../src/page/session.ts';
-import { markText } from '../../src/page/words.ts';
+import { failedText, markText } from '../../src/page/words.ts';
 import type { ModelStatus } from '../../src/sources/eyeModel.ts';
 import type { CameraProblem } from '../../src/sources/camera.ts';
 import type { FacePoints } from '../../src/sources/eyeSignal.ts';
@@ -522,6 +522,20 @@ describe('what a failed measurement leaves behind', () => {
     expect(s.session.hasUnexported()).toBe(false);
   });
 
+  test('says nothing of light when the page stood still while the eyes rested', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    s.eyes.look = obedient(s);
+    s.session.startMeasure();
+    await s.pass(1700);
+    s.jump(1800);
+    await s.pass(20_000, () => !at(s.session).measuring);
+    const { failedMeasurements: [{ failed, info }] } = at(s.session);
+    expect(failed).toBe('too-few-readings');
+    expect(info.picturesPerSecond).toBeGreaterThan(25);
+    expect(failedText(failed, info)).not.toMatch(/light|computer/);
+  });
+
   test('says synthetic when the eyes were made up', async () => {
     // Made-up eyes that give two readings a second.
     const s = setUp({ input: 'synthetic' }, 500);
@@ -559,6 +573,20 @@ describe('eyes that arrive late', () => {
       expect(at(s.session).runs[0].summary).toMatchObject({ correct: 10, wrong: 0, missed: 0 });
     }
     expect(Math.abs(ratios[1] / ratios[0] - 1)).toBeLessThan(0.2);
+  });
+
+  test('the way to the mark is timed from the click, also when the first picture is older than that', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    s.cam.pictures = false;
+    await s.pass(1500);
+    s.eyes.look = obedient(s);
+    const clicked = s.now();
+    s.session.startMeasure();
+    await s.cam.onFrame!({} as HTMLVideoElement, clicked - 1000);
+    s.cam.pictures = true;
+    await s.pass(20_000, () => !at(s.session).measuring);
+    expect(at(s.session).measured!.rest[0].t).toBeGreaterThanOrEqual(clicked + 1500);
   });
 
   test('neither the way to the mark nor the wait on the still dot is recorded', async () => {

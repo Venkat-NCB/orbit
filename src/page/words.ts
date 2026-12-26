@@ -1,6 +1,6 @@
 import type { MeasureFailure } from '../engine/measure.ts';
 import { SEEN_ENOUGH, type TaskKind } from '../lab/trials.ts';
-import { adviceFor } from './rates.ts';
+import { adviceFor, slowCause } from './rates.ts';
 import type { Rates } from '../lab/csv.ts';
 import type { Run } from './session.ts';
 import { INTERRUPTED } from './statusLine.ts';
@@ -38,10 +38,14 @@ const FAILED: Record<Exclude<MeasureFailure, 'too-few-readings'>, string> = {
 };
 export const STOPPED = 'The measurement was stopped before it had finished. Measure again when you are ready.';
 
-export const failedText = (reason: MeasureFailure, rates: Rates): string =>
-  reason === 'too-few-readings'
-    ? `There were too few readings of your eyes. ${adviceFor(rates)} Then measure again.`
-    : FAILED[reason];
+export function failedText(reason: MeasureFailure, rates: Rates): string {
+  if (reason !== 'too-few-readings') return FAILED[reason];
+  // The rates are those of the follow part. A page that stood still before it leaves no trace in them.
+  if (slowCause(rates) === null) {
+    return 'There were too few readings of your eyes, and the numbers show no reason. Keep your whole face in view, then measure again.';
+  }
+  return `There were too few readings of your eyes. ${adviceFor(rates)} Then measure again.`;
+}
 
 const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
 

@@ -30,6 +30,9 @@ export const MIN_RATIO = 1;
 /** Well above the least, because this blames the camera. */
 const MIRRORED_AGREEMENT = 0.8;
 
+/** On part of a lap, an arc can fit its own mirror image by chance. A blink at a 3 s lap leaves a gap of 0.13. */
+const MIRRORED_LAP_GAP = 0.15;
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const half = sorted.length >> 1;
@@ -63,6 +66,12 @@ function bestDelay(eyeX: number[], eyeY: number[], times: number[], path: Path) 
     if (agreement > best.agreement) best = { agreement, delayMs, travel: { x: x.slope, y: y.slope } };
   }
   return best;
+}
+
+/** The largest share of the lap, in one piece, for which there is no reading. */
+function lapGap(times: number[], { lapMs, startTime }: Path): number {
+  const places = times.map((t) => (((t - startTime) / lapMs) % 1 + 1) % 1).sort((a, b) => a - b);
+  return Math.max(...places.map((place, i) => (places[i + 1] ?? places[0] + 1) - place));
 }
 
 export function measure(
@@ -101,7 +110,8 @@ export function measure(
   const { agreement, delayMs, travel, ratio } = found(eyeX);
   if (ratio < MIN_RATIO || agreement < MIN_AGREEMENT) {
     const turned = found(eyeX.map((x) => -x));
-    if (turned.ratio >= MIN_RATIO && turned.agreement >= MIRRORED_AGREEMENT) {
+    const wholeLap = lapGap(times, path) <= MIRRORED_LAP_GAP;
+    if (wholeLap && turned.ratio >= MIN_RATIO && turned.agreement >= MIRRORED_AGREEMENT) {
       return { failed: 'mirrored-picture', ratio: turned.ratio, agreement: turned.agreement };
     }
     return { failed: ratio < MIN_RATIO ? 'eyes-not-travelling' : 'no-clear-delay', ratio, agreement };

@@ -123,6 +123,29 @@ describe('synthetic measurement that fails', () => {
     }
   });
 
+  it('synthetic: names a mirrored camera at a slower lap and past a blink, but not from less than a lap', () => {
+    const at = (lapMs: number) => {
+      const o = { path: { ...path, lapMs }, delayMs: 180, noise: 0.1, seed: 3 };
+      const follow = blinking(followSignal({ ...o, from: 10000, to: 16000 }), [13000]);
+      return measure(flipped(still(2000)), flipped(follow), o.path, average);
+    };
+    expect(at(3000)).toMatchObject({ failed: 'mirrored-picture' });
+    expect(at(4500)).toMatchObject({ failed: 'mirrored-picture' });
+    expect(at(6000)).toMatchObject({ failed: expect.stringMatching(/^(eyes-not-travelling|no-clear-delay)$/) });
+  });
+
+  it('synthetic: never blames a mirror for wavering eyes that were seen on part of the lap only', () => {
+    for (const [lapMs, seenMs] of [[2500, 2100], [3000, 2600], [4500, 2100], [6000, 2100], [6000, 3100]]) {
+      for (let seed = 1; seed <= 100; seed++) {
+        const o = { path: { ...path, lapMs, startTime: 10000 }, delayMs: 150, from: 10000, to: 10000 + seenMs, rate: 60 };
+        const waver = followSignal({ ...o, travel: 0, noise: 0.5, correlatedMs: 1000, seed: seed + 1000 });
+        const follow = followSignal({ ...o, noise: 0.1, seed }).map((r, i) => ({ ...r, x: r.x + waver[i].x, y: r.y + waver[i].y }));
+        expect(measure(still(2000), follow, o.path, average), `lap ${lapMs}, ${seenMs} ms, seed ${seed}`)
+          .not.toMatchObject({ failed: 'mirrored-picture' });
+      }
+    }
+  });
+
   it('synthetic: never blames a mirror for resting eyes, nor for eyes that follow in heavy noise', () => {
     for (let seed = 1; seed <= 200; seed++) {
       const o = { path, delayMs: 180, noise: seed % 2 ? 0.1 : 0.7, correlatedMs: seed % 3 ? 300 : 0 };

@@ -154,7 +154,7 @@ const isEvent = (e: Loose) =>
   && (listOf(e.targets, isTarget) || e.named === null || typeof e.named === 'string' || e.mark === 'interrupted' || e.mark === 'stalled');
 
 const isMeasurement = ({ info, path, rest, follow }: Loose) =>
-  isObject(info) && typeof info.source === 'string' && [info.lapMs, info.radiusPx].every(isNumber)
+  isObject(info) && ['eyes', 'synthetic'].includes(info.source as string) && [info.lapMs, info.radiusPx].every(isNumber)
   && isObject(path) && isPath(path)
   && [rest, follow].every((readings) => listOf(readings, isReading));
 

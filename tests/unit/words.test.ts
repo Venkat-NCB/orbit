@@ -47,6 +47,12 @@ describe('why a measurement failed', () => {
     expect(failedText('too-few-readings', { ...rates, readingsPerSecond: 0 })).toMatch(/keeping your whole face in view/);
   });
 
+  test('too few readings with no cause to be seen are put down to none', () => {
+    expect(failedText('too-few-readings', rates)).toBe(
+      'There were too few readings of your eyes, and the numbers show no reason. Keep your whole face in view, then measure again.',
+    );
+  });
+
   test('a mirrored picture is the camera’s doing, not the visitor’s', () => {
     expect(failedText('mirrored-picture', rates)).toBe(
       'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',

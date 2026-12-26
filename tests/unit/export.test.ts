@@ -264,6 +264,8 @@ describe('synthetic raw export', () => {
     JSON.stringify([{ ...failed, kind: 'task' }]),
     JSON.stringify([{ ...failed, follow: [{}] }]),
     JSON.stringify([{ ...failed, info: {} }]),
+    JSON.stringify([{ ...failed, info: { ...failed.info, source: 'somebody' } }]),
+    JSON.stringify([{ ...rec, info: { ...rec.info, source: 'Eyes' } }]),
     JSON.stringify([{ ...rec, readings: [{}] }]),
     JSON.stringify([{ ...rec, events: [{ t: 1 }] }]),
   ])('synthetic: rejects %#, which is not a raw export, in plain words', (text) => {

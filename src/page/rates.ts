@@ -40,6 +40,7 @@ export const adviceFor = (rates: Known): string => ADVICE[slowCause(rates) ?? 'u
 /** How often something happens, over the last two seconds. */
 export function createRollingRate() {
   let since: number | null = null;
+  let before = 0;
   let times: number[] = [];
   const forgetOld = (now: number) => (times = times.filter((t) => now - t <= ROLLING_MS));
   return {
@@ -47,11 +48,16 @@ export function createRollingRate() {
       since = null;
       times = [];
     },
-    /** `count` may be 0, which only starts the clock. The first call counts for one at most. */
+    /**
+     * `count` may be 0, which only starts the clock. The first call counts for one at most. Several at once are spread
+     * over the time since the call before, so that those from before the last two seconds are left out.
+     */
     add(now: number, count = 1) {
+      const some = since === null ? Math.min(count, 1) : count;
+      for (let i = 1; i <= some; i++) times.push(before + ((now - before) * i) / some);
       forgetOld(now);
-      for (let i = 0; i < (since === null ? Math.min(count, 1) : count); i++) times.push(now);
       since ??= now;
+      before = now;
     },
     rate(now: number): number | null {
       forgetOld(now);

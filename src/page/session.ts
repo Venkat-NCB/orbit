@@ -192,6 +192,7 @@ interface Job {
 
 interface Measuring {
   target: Target;
+  startedAt: number;
   /** When the recording of the resting eyes begins. */
   from: number | null;
   rest: Reading[];
@@ -464,6 +465,7 @@ export function createSession(deps: SessionDeps) {
     const [{ startAngle, direction }] = layout(1);
     measuring = {
       target: { id: 'measure', ...place[0], radius, startAngle, direction, lapMs: settings.lapMs, startTime: 0 },
+      startedAt: deps.now(),
       from: null,
       rest: [],
       follow: [],
@@ -483,7 +485,8 @@ export function createSession(deps: SessionDeps) {
   function readMeasure(m: Measuring, r: Reading) {
     const { phase } = state.get().measuring!;
     if (m.from === null) {
-      m.from = r.t + lengths.lead;
+      // The first picture may have been taken before the click.
+      m.from = Math.max(r.t, m.startedAt) + lengths.lead;
       m.target = { ...m.target, startTime: m.from + lengths.rest + lengths.settle };
     }
     if (r.t < m.from + lengths.rest) {

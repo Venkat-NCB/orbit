@@ -58,6 +58,18 @@ test('the rolling rate counts two seconds, and says nothing for the first', () =
   expect(rolling.rate(10_200)).toBeNull();
 });
 
+test('pictures that came while the page stood still never make the rate jump', () => {
+  const rolling = createRollingRate();
+  for (let t = 0; t <= 3000; t += 50) rolling.add(t);
+  let now = 3000;
+  for (const stood of [600, 1900, 1900, 10_000, 2500, 50]) {
+    now += stood;
+    rolling.add(now, stood / 50);
+    expect(rolling.rate(now), `after ${stood} ms`).toBeGreaterThan(18);
+    expect(rolling.rate(now), `after ${stood} ms`).toBeLessThan(22);
+  }
+});
+
 test('a meter gives the rate between its first and last picture', () => {
   const meter = createMeter();
   expect(meter.rate()).toBeNull();
