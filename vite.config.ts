@@ -1,6 +1,7 @@
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { EYE_FILES } from './scripts/copy-assets.mjs';
 
 const POLICY =
   "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'";
@@ -27,6 +28,9 @@ export default defineConfig({
   define: {
     __BUILD__: JSON.stringify(process.env.GITHUB_RUN_NUMBER || 'local'),
     __BUILD_DATE__: JSON.stringify(new Date().toISOString().slice(0, 10)),
+    __EYE_FILES__: JSON.stringify(
+      Object.fromEntries(Object.entries(EYE_FILES).map(([name, { path, bytes }]) => [name, { path, bytes }])),
+    ),
   },
   build: {
     assetsInlineLimit: 0,

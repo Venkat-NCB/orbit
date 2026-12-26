@@ -185,8 +185,19 @@ describe('toReading', () => {
 
   it("records the library's eye-look scores", () => {
     const { look } = looking(scores);
-    expect(look?.x).toBeCloseTo(0.55);
+    expect(look?.x).toBeCloseTo(-0.55);
     expect(look?.y).toBeCloseTo(0.3);
+  });
+
+  it("raises look.x with the visitor's look to their right, as x does", () => {
+    const right = { ...scores, eyeLookInLeft: 0.9, eyeLookOutRight: 0.9, eyeLookOutLeft: 0, eyeLookInRight: 0 };
+    expect(looking(right).look?.x).toBeCloseTo(0.9);
+  });
+
+  it('leaves out eye-look scores that are not numbers, and keeps the reading', () => {
+    const r = looking({ ...scores, eyeLookUpLeft: NaN });
+    expect(r).not.toHaveProperty('look');
+    expect(r.usable).toBe(true);
   });
 
   it('leaves the eye-look scores out when the library gives none', () => {

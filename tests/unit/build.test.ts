@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { EYE_FILES } from '../../scripts/copy-assets.mjs';
 
 const POLICY =
   "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'";
@@ -13,6 +14,7 @@ const outDir = mkdtempSync(join(tmpdir(), 'orbit-build-'));
 let html = '';
 
 beforeAll(() => {
+  execFileSync(process.execPath, [join(root, 'scripts/copy-assets.mjs')], { stdio: 'pipe' });
   // A separate process, so that Vitest's NODE_ENV does not turn this into a development build.
   execFileSync(
     process.execPath,
@@ -43,4 +45,16 @@ test('the built page is ready for its policy', () => {
 
 test('the built page links its icon under /orbit/', () => {
   expect(html).toContain('href="/orbit/favicon.svg"');
+});
+
+test('the eye model files are published unchanged', () => {
+  for (const { path } of Object.values(EYE_FILES)) {
+    const published = readFileSync(join(outDir, path));
+    expect(published.equals(readFileSync(join(root, 'public', path))), path).toBe(true);
+  }
+});
+
+test('nothing made only for the browser tests is published', () => {
+  const files = readdirSync(outDir, { recursive: true }).map(String);
+  expect(files.filter((file) => /harness|astronaut|\.png$|tests/.test(file))).toEqual([]);
 });

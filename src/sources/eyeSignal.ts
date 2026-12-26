@@ -56,13 +56,16 @@ function headAngles(matrix: number[]): { yaw: number; pitch: number } {
   return { yaw: Math.atan2(x, z) * degrees, pitch: Math.atan2(-y, Math.hypot(x, z)) * degrees };
 }
 
-/** The library's eight scores as one pair, with the signs of x and y in a Reading. */
+/**
+ * The library's eight scores as one pair, with the signs of x and y in a Reading.
+ * Its left and right are the visitor's own: the left eye looks in, and the right eye out, to look right.
+ */
 function lookScores(look: Record<string, number>): { x: number; y: number } | undefined {
   const pair = (a: string, b: string) => (look[a] + look[b]) / 2;
   const names = ['OutLeft', 'InRight', 'InLeft', 'OutRight', 'DownLeft', 'DownRight', 'UpLeft', 'UpRight'];
-  if (!names.every((name) => `eyeLook${name}` in look)) return undefined;
+  if (!names.every((name) => Number.isFinite(look[`eyeLook${name}`]))) return undefined;
   return {
-    x: pair('eyeLookOutLeft', 'eyeLookInRight') - pair('eyeLookInLeft', 'eyeLookOutRight'),
+    x: pair('eyeLookInLeft', 'eyeLookOutRight') - pair('eyeLookOutLeft', 'eyeLookInRight'),
     y: pair('eyeLookDownLeft', 'eyeLookDownRight') - pair('eyeLookUpLeft', 'eyeLookUpRight'),
   };
 }
@@ -99,7 +102,7 @@ export function toReading(faces: FacePoints[], t: number, frame: Frame, openLeve
   const faceSize = distance(outerLeft, outerRight) / frame.width;
   const look = lookScores(face.look);
 
-  const numbers = [x, y, openness, faceSize, head.x, head.y, look?.x ?? 0, look?.y ?? 0];
+  const numbers = [x, y, openness, faceSize, head.x, head.y];
   if (!numbers.every(Number.isFinite)) return unusable(t, faces.length);
   return {
     t,
