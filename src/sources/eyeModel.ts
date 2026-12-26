@@ -18,11 +18,17 @@ export interface EyeModel {
   bytesDownloaded(): { transferred: number; stored: number };
 }
 
+export interface EyeModelOptions {
+  /** How long the self-test may take. */
+  selfTestMs?: number;
+  /** How long the running model may take over one frame. */
+  frameMs?: number;
+}
+
 type Bytes = { wasm: ArrayBuffer; model: Uint8Array };
 
-/** One running copy of the model. Both promises reject if it breaks; `end` may come at any time. */
+/** One running copy of the model. `end` may come at any time, and rejects whatever is still waiting. */
 interface Runner {
-  path: 'worker' | 'main page';
   loaded: Promise<void>;
   detect(frame: ImageBitmap, t: number): Promise<FacePoints[]>;
   end(): void;
@@ -69,30 +75,33 @@ async function download(onShare: (share: number) => void, signal: AbortSignal): 
   return { wasm: wasm.buffer, model };
 }
 
-function runInWorker(bytes: Bytes): Runner {
+/** `onBroke` hears of failures that no waiting call would see. */
+type StartRunner = (bytes: Bytes, onBroke: (error: Error) => void) => Runner;
+
+const runInWorker: StartRunner = (bytes, onBroke) => {
   const worker = new Worker(new URL('./eyeWorker.ts', import.meta.url), { type: 'module' });
   const send = (message: ToWorker, transfer: Transferable[] = []) => worker.postMessage(message, transfer);
   type Waiting<T> = { resolve(value: T): void; reject(error: Error): void };
-  let load: Waiting<void>;
   let answer: Waiting<FacePoints[]> | undefined;
-  const loaded = new Promise<void>((resolve, reject) => (load = { resolve, reject }));
+  let load = () => {};
+  const loaded = new Promise<void>((resolve) => (load = resolve));
 
-  const broke = (message: string) => {
-    const error = new Error(message);
-    load.reject(error);
-    answer?.reject(error);
-  };
+  const broke = (message: string) => onBroke(new Error(message));
   worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
-    if (data.kind === 'loaded') load.resolve();
+    if (data.kind === 'loaded') load();
     else if (data.kind === 'faces') answer?.resolve(data.faces);
     else broke(data.message);
   };
   worker.onerror = (event) => broke(event.message || 'the worker could not start');
   worker.onmessageerror = () => broke('a message from the worker could not be read');
-  send({ kind: 'load', ...bytes });
+  try {
+    send({ kind: 'load', ...bytes });
+  } catch (error) {
+    worker.terminate();
+    throw error;
+  }
 
   return {
-    path: 'worker',
     loaded,
     detect(frame, t) {
       return new Promise((resolve, reject) => {
@@ -102,12 +111,12 @@ function runInWorker(bytes: Bytes): Runner {
     },
     end() {
       worker.terminate();
-      broke('the worker was ended');
+      answer?.reject(new Error('the worker was ended'));
     },
   };
-}
+};
 
-function runOnPage(bytes: Bytes): Runner {
+const runOnPage: StartRunner = (bytes) => {
   let ended = false;
   const model = (async () => {
     const { createFaceModel } = await import('./faceModel.ts');
@@ -118,7 +127,6 @@ function runOnPage(bytes: Bytes): Runner {
   })();
 
   return {
-    path: 'main page',
     loaded: model.then(() => {}),
     async detect(frame, t) {
       try {
@@ -132,13 +140,22 @@ function runOnPage(bytes: Bytes): Runner {
       model.then((m) => m.close()).catch(() => {});
     },
   };
-}
+};
 
 export function startEyeModel(
   onStatus: (s: ModelStatus) => void,
-  { selfTestMs = 15_000 }: { selfTestMs?: number } = {},
+  { selfTestMs = 15_000, frameMs = 3000 }: EyeModelOptions = {},
 ): EyeModel {
-  type Attempt = { runner: Runner; loaded: boolean; busy: boolean; results: number; timed: boolean; timer?: number };
+  interface Attempt {
+    path: 'worker' | 'main page';
+    runner?: Runner;
+    loaded: boolean;
+    /** Whether a frame has been offered yet, which starts the self-test's clock. */
+    offered: boolean;
+    busy: boolean;
+    results: number;
+    timer?: number;
+  }
   const startedAt = performance.now();
   const downloads = new AbortController();
   let bytes: Bytes;
@@ -151,9 +168,15 @@ export function startEyeModel(
     if (!stopped) onStatus(status);
   };
 
-  function start(run: (bytes: Bytes) => Runner) {
-    const mine: Attempt = { runner: run(bytes), loaded: false, busy: false, results: 0, timed: false };
+  function start(path: Attempt['path']) {
+    const mine: Attempt = { path, loaded: false, offered: false, busy: false, results: 0 };
     attempt = mine;
+    const run = path === 'worker' ? runInWorker : runOnPage;
+    try {
+      mine.runner = run(bytes, (error) => broke(mine, error));
+    } catch (error) {
+      return broke(mine, error);
+    }
     mine.runner.loaded.then(
       () => (mine.loaded = true),
       (error) => broke(mine, error),
@@ -169,26 +192,27 @@ export function startEyeModel(
 
   function broke(mine: Attempt, error: unknown, tooSlow = false) {
     if (attempt !== mine) return;
-    console.error(`Orbit eye model (${mine.runner.path}):`, error);
+    console.error(`Orbit eye model (${mine.path}):`, error);
     end();
-    if (mine.runner.path === 'main page') return report({ kind: 'failed', reason: 'error' });
+    if (mine.path === 'main page') return report({ kind: 'failed', reason: 'error' });
     report({ kind: 'restarting' });
     if (stopped) return;
-    start(!tooSlow && restarts++ < RESTARTS ? runInWorker : runOnPage);
+    start(!tooSlow && restarts++ < RESTARTS ? 'worker' : 'main page');
   }
 
-  /** Time counts only while frames can arrive: from the first one offered, and not in a hidden tab. */
-  function timeSelfTest(mine: Attempt) {
-    mine.timed = true;
+  /**
+   * Starts the clock on what the attempt now owes: the whole self-test, then each single frame.
+   * A hidden tab stops the clock, and it starts afresh when the tab returns.
+   */
+  function startClock(mine: Attempt) {
     clearTimeout(mine.timer);
-    if (mine.results >= SELF_TEST_RESULTS || document.hidden) return;
-    mine.timer = window.setTimeout(
-      () => broke(mine, new Error(`the self-test took over ${selfTestMs} ms`), true),
-      selfTestMs,
-    );
+    const testing = mine.results < SELF_TEST_RESULTS;
+    if (document.hidden || !(testing ? mine.offered : mine.busy)) return;
+    const [what, ms] = testing ? ['the self-test', selfTestMs] : ['a frame', frameMs];
+    mine.timer = window.setTimeout(() => broke(mine, new Error(`${what} took over ${ms} ms`), testing), ms);
   }
   const onVisibility = () => {
-    if (attempt?.timed) timeSelfTest(attempt);
+    if (attempt) startClock(attempt);
   };
   document.addEventListener('visibilitychange', onVisibility);
 
@@ -207,28 +231,30 @@ export function startEyeModel(
       console.error('Orbit eye model (download):', error);
       return report({ kind: 'failed', reason: 'download' });
     }
-    if (!stopped) start(runInWorker);
+    if (!stopped) start('worker');
   }
   void load();
 
   return {
     async read(frame, t) {
       const mine = attempt;
-      if (mine && !mine.timed) timeSelfTest(mine);
-      if (!mine?.loaded || mine.busy || !(t > lastT)) {
+      if (mine && !mine.offered) {
+        mine.offered = true;
+        startClock(mine);
+      }
+      if (!mine?.runner || !mine.loaded || mine.busy || !(t > lastT)) {
         frame.close();
         return null;
       }
       lastT = t;
       mine.busy = true;
+      if (mine.results >= SELF_TEST_RESULTS) startClock(mine);
       try {
         const faces = await mine.runner.detect(frame, t);
         if (attempt !== mine) return null;
         mine.results += 1;
-        if (mine.results === SELF_TEST_RESULTS) {
-          clearTimeout(mine.timer);
-          report({ kind: 'ready', path: mine.runner.path });
-        }
+        if (mine.results >= SELF_TEST_RESULTS) clearTimeout(mine.timer);
+        if (mine.results === SELF_TEST_RESULTS) report({ kind: 'ready', path: mine.path });
         return faces;
       } catch (error) {
         broke(mine, error);

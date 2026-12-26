@@ -1,5 +1,5 @@
 import { openCamera } from '../../src/sources/camera.ts';
-import { startEyeModel, type EyeModel, type ModelStatus } from '../../src/sources/eyeModel.ts';
+import { startEyeModel, type EyeModel, type EyeModelOptions, type ModelStatus } from '../../src/sources/eyeModel.ts';
 import { toReading, type FacePoints } from '../../src/sources/eyeSignal.ts';
 import * as pictures from './pictures.ts';
 import '../../src/page/styles.css';
@@ -7,12 +7,15 @@ import '../../src/page/styles.css';
 const { FRAME } = pictures;
 
 /** Starts the eye model and keeps every status it reports. */
-function watchModel(options?: { selfTestMs?: number }, onStatus?: (s: ModelStatus, model: EyeModel) => void) {
+function watchModel(options?: EyeModelOptions, onStatus?: (s: ModelStatus, model: EyeModel) => void) {
   const statuses: ModelStatus[] = [];
-  const model: EyeModel = startEyeModel((s) => {
+  let started: EyeModel | undefined;
+  const model = startEyeModel((s) => {
     statuses.push(s);
-    if (onStatus) queueMicrotask(() => onStatus(s, model));
+    // The first status comes before there is a model to hand over.
+    if (started) onStatus?.(s, started);
   }, options);
+  started = model;
   let t = 0;
 
   /** Offers the picture, as a camera would, until the model answers. */

@@ -52,6 +52,41 @@ test('finds one face in the worker, and contacts nothing outside Orbit', async (
   expect(seen.violations).toEqual([]);
 });
 
+test('the running worker refuses other addresses', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async (photo) => {
+    const { watchModel, facePicture } = window.orbit;
+    await watchModel().untilReady(await facePicture(photo));
+  }, PHOTO);
+  const result = await page.workers()[0].evaluate(async (own) => {
+    // A reserved name that leads nowhere, in case the guard is ever missing.
+    const outside = 'https://outside.invalid/x';
+    const scope = self as unknown as { importScripts(url: string): void };
+    const calls: Record<string, () => unknown> = {
+      fetch: () => fetch(outside),
+      XMLHttpRequest: () => new XMLHttpRequest().open('GET', outside),
+      WebSocket: () => new WebSocket('wss://outside.invalid/x'),
+      EventSource: () => new EventSource(outside),
+      importScripts: () => scope.importScripts(outside),
+    };
+    const said: Record<string, string> = {};
+    for (const [name, call] of Object.entries(calls)) {
+      try {
+        await call();
+        said[name] = 'allowed';
+      } catch (error) {
+        said[name] = (error as Error).message;
+      }
+    }
+    return { said, own: (await fetch(own)).status };
+  }, '/orbit/favicon.svg');
+  const blocked = 'Orbit blocked a request to another address';
+  expect(result).toEqual({
+    said: { fetch: blocked, XMLHttpRequest: blocked, WebSocket: blocked, EventSource: blocked, importScripts: blocked },
+    own: 200,
+  });
+});
+
 test('finds one face on the main page when the worker keeps failing', async ({ page, baseURL }) => {
   await page.route(WORKER_SCRIPT, (route) => route.abort());
   const seen = await open(page);
@@ -85,7 +120,8 @@ test('finds one face on the main page when the worker keeps failing', async ({ p
   expect(seen.violations).toEqual([]);
 });
 
-test('starts a fresh worker when the model breaks while running', async ({ page }) => {
+/** Replaces the first worker with one that passes the self-test and then does `next` at each later frame. */
+async function firstWorker(page: Page, { next, afterSelfTest = '' }: { next: string; afterSelfTest?: string }) {
   let starts = 0;
   await page.route(WORKER_SCRIPT, (route) => {
     starts += 1;
@@ -94,27 +130,126 @@ test('starts a fresh worker when the model breaks while running', async ({ page 
       contentType: 'text/javascript',
       body: `let frames = 0;
         onmessage = ({ data }) => {
-          if (data.kind === 'load') postMessage({ kind: 'loaded' });
-          else if (++frames <= 5) postMessage({ kind: 'faces', faces: [] });
-          else throw new Error('stand-in failure');
+          if (data.kind === 'load') return postMessage({ kind: 'loaded' });
+          frames += 1;
+          if (frames > 5) { ${next} }
+          else postMessage({ kind: 'faces', faces: [] });
+          if (frames === 5) { ${afterSelfTest} }
         };`,
     });
   });
+}
+
+const RESTARTED = [{ kind: 'ready', path: 'worker' }, { kind: 'restarting' }, { kind: 'ready', path: 'worker' }];
+
+for (const [what, next] of [
+  ['breaks', 'throw new Error("stand-in failure");'],
+  ['stops answering', ''],
+]) {
+  test(`starts a fresh worker when the running one ${what}`, async ({ page }) => {
+    await firstWorker(page, { next });
+    await open(page);
+    const result = await page.evaluate(async (photo) => {
+      const { watchModel, facePicture } = window.orbit;
+      const { statuses, faces, untilReady } = watchModel({ frameMs: 1000 });
+      const picture = await facePicture(photo);
+      await untilReady(picture);
+      const found = await faces(picture);
+      await untilReady(picture);
+      return { found: found.length, statuses: statuses.filter((s) => s.kind !== 'loading') };
+    }, PHOTO);
+    expect(result).toEqual({ found: 1, statuses: RESTARTED });
+    expect(page.workers()).toHaveLength(1);
+  });
+}
+
+test('starts a fresh worker when the running one breaks between frames', async ({ page }) => {
+  await firstWorker(page, {
+    next: '',
+    afterSelfTest: 'setTimeout(() => { throw new Error("stand-in failure"); }, 300);',
+  });
+  await open(page);
+  const statuses = await page.evaluate(async (photo) => {
+    const { watchModel, facePicture } = window.orbit;
+    const { statuses, untilReady } = watchModel();
+    const picture = await facePicture(photo);
+    await untilReady(picture);
+    // No frame is offered here, so only the worker's own error can bring the restart.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const quiet = statuses.at(-1);
+    await untilReady(picture);
+    return { quiet, all: statuses.filter((s) => s.kind !== 'loading') };
+  }, PHOTO);
+  expect(statuses).toEqual({ quiet: { kind: 'restarting' }, all: RESTARTED });
+});
+
+test('does not count time in a hidden tab against a frame', async ({ page }) => {
+  await firstWorker(page, { next: '' });
   await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
-    const { statuses, faces, untilReady } = watchModel();
+    const { model, statuses, untilReady } = watchModel({ frameMs: 500 });
     const picture = await facePicture(photo);
     await untilReady(picture);
-    const found = await faces(picture);
-    await untilReady(picture);
-    return { found: found.length, statuses: statuses.filter((s) => s.kind !== 'loading') };
+    const show = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const pending = model.read(await createImageBitmap(picture), 1e6);
+    show(true);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const whileHidden = statuses.at(-1)!.kind;
+    show(false);
+    return { whileHidden, answer: await pending, after: statuses.at(-1)!.kind };
   }, PHOTO);
-  expect(result).toEqual({
-    found: 1,
-    statuses: [{ kind: 'ready', path: 'worker' }, { kind: 'restarting' }, { kind: 'ready', path: 'worker' }],
+  expect(result).toEqual({ whileHidden: 'ready', answer: null, after: 'restarting' });
+});
+
+for (const [what, breakIt] of [
+  ['no worker can be made', () => {
+    window.Worker = class { constructor() { throw new Error('stand-in failure'); } } as unknown as typeof Worker;
+  }],
+  ['a worker cannot be sent the model', () => {
+    Worker.prototype.postMessage = () => { throw new Error('stand-in failure'); };
+  }],
+] as const) {
+  test(`moves to the main page when ${what}`, async ({ page }) => {
+    await page.addInitScript(breakIt);
+    await open(page);
+    const statuses = await page.evaluate(async (photo) => {
+      const { watchModel, facePicture } = window.orbit;
+      const { statuses, untilReady } = watchModel();
+      await untilReady(await facePicture(photo));
+      return statuses.filter((s) => s.kind !== 'loading');
+    }, PHOTO);
+    expect(statuses).toEqual([
+      { kind: 'restarting' },
+      { kind: 'restarting' },
+      { kind: 'restarting' },
+      { kind: 'ready', path: 'main page' },
+    ]);
+    await expect.poll(() => page.workers().length).toBe(0);
   });
-  expect(page.workers()).toHaveLength(1);
+}
+
+test('answers null for the frame whose failure also stops a restart', async ({ page }) => {
+  await firstWorker(page, { next: 'throw new Error("stand-in failure");' });
+  await open(page);
+  const result = await page.evaluate(async (photo) => {
+    const { watchModel, facePicture } = window.orbit;
+    const { model, statuses, untilReady } = watchModel();
+    const picture = await facePicture(photo);
+    await untilReady(picture);
+    window.Worker = class { constructor() { throw new Error('stand-in failure'); } } as unknown as typeof Worker;
+    const answer = await model.read(await createImageBitmap(picture), 1e6).catch(() => 'rejected');
+    // The harness counts its own time from zero, so later frames are offered here.
+    for (let t = 1e6 + 1; statuses.at(-1)!.kind !== 'ready'; t++) {
+      await model.read(await createImageBitmap(picture), t);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return { answer, last: statuses.at(-1) };
+  }, PHOTO);
+  expect(result).toEqual({ answer: null, last: { kind: 'ready', path: 'main page' } });
 });
 
 test('moves to the main page at once when the self-test takes too long', async ({ page }) => {
@@ -251,18 +386,51 @@ test.describe('stopping', () => {
   };
 
   test('during the download starts no worker and says nothing more', async ({ page }) => {
-    const seen = await open(page);
-    const kinds = await page.evaluate(async () => {
-      const { model, statuses } = window.orbit.watchModel();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      model.stop();
-      const before = statuses.length;
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      return { extra: statuses.length - before, ready: statuses.some((s) => s.kind !== 'loading') };
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/*.task', async (route) => {
+      await held;
+      // The page may have cancelled the request by now.
+      await route.continue().catch(() => {});
     });
-    expect(kinds).toEqual({ extra: 0, ready: false });
-    expect(seen.workers).toBe(0);
+    const seen = await open(page);
+    const asked = page.waitForRequest('**/*.task');
+    await page.evaluate(() => {
+      const { model, statuses } = window.orbit.watchModel();
+      Object.assign(window, { watched: { model, statuses } });
+    });
+    await asked;
+    const watched = (stop: boolean) =>
+      page.evaluate((stop) => {
+        const { model, statuses } = (window as unknown as { watched: ReturnType<typeof window.orbit.watchModel> }).watched;
+        if (stop) model.stop();
+        return statuses;
+      }, stop);
+    const before = await watched(true);
+    expect(before.every((s) => s.kind === 'loading' && s.share < 1)).toBe(true);
+    release();
     await noWorkerStays(page);
+    expect(await watched(false)).toEqual(before);
+    expect(seen.workers).toBe(0);
+  });
+
+  test('with a frame in flight answers null and ends the worker', async ({ page }) => {
+    await firstWorker(page, { next: '' });
+    const seen = await open(page);
+    const result = await page.evaluate(async (photo) => {
+      const { watchModel, facePicture } = window.orbit;
+      const { model, statuses, untilReady } = watchModel({ frameMs: 500 });
+      const picture = await facePicture(photo);
+      await untilReady(picture);
+      const pending = model.read(await createImageBitmap(picture), 1e6);
+      model.stop();
+      const answer = await pending;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return { answer, last: statuses.at(-1) };
+    }, PHOTO);
+    expect(result).toEqual({ answer: null, last: { kind: 'ready', path: 'worker' } });
+    await noWorkerStays(page);
+    expect(seen.workers).toBe(1);
   });
 
   test('while the worker loads the model ends the worker', async ({ page }) => {
@@ -279,7 +447,7 @@ test.describe('stopping', () => {
     expect(seen.workers).toBe(1);
   });
 
-  test('during a restart starts no other worker', async ({ page }) => {
+  test('from inside the restarting status starts no other worker', async ({ page }) => {
     await page.route(WORKER_SCRIPT, (route) =>
       route.fulfill({ contentType: 'text/javascript', body: 'throw new Error("stand-in failure");' }),
     );
@@ -293,7 +461,7 @@ test.describe('stopping', () => {
     });
     expect(statuses).toEqual([{ kind: 'restarting' }]);
     await noWorkerStays(page);
-    expect(seen.workers).toBeLessThanOrEqual(2);
+    expect(seen.workers).toBe(1);
   });
 });
 
