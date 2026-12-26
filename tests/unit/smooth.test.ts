@@ -66,6 +66,18 @@ describe('synthetic smoothing', () => {
     });
   }
 
+  it('synthetic: the one-euro copy smooths its first change from 0, at the start and after a reset', () => {
+    const smooth = createSmoother({ kind: 'oneEuro' });
+    const second = (from: number) => {
+      smooth(at(from, 0));
+      return smooth(at(from + 100, 0.01));
+    };
+    for (const out of [second(0), second(1000)]) {
+      expect(out.x).toBeCloseTo(0.0029546, 6);
+      expect(out.y).toBeCloseTo(0.0089336, 6);
+    }
+  });
+
   for (const axis of ['x', 'y'] as const) {
     it(`synthetic: the one-euro copy lags small eye movement on ${axis} as worked out`, () => {
       expect(Math.abs(oneEuroLag(0.0125, axis) - 310)).toBeLessThanOrEqual(30);

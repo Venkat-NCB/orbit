@@ -62,6 +62,28 @@ describe('synthetic measurement', () => {
     expect(measure(still(3000), lost, path, average)).toEqual(few);
   });
 
+  it('synthetic: needs 60 follow readings after the first second', () => {
+    // 3 s at 30 a second: 90 readings, 60 of them after the first second.
+    expect(measure(still(3000), following({ to: 13000 }), path, average)).not.toHaveProperty('failed');
+    expect(measure(still(3000), following({ to: 13000 }).slice(0, -1), path, average))
+      .toEqual({ failed: 'too-few-readings' });
+  });
+
+  for (const field of ['x', 'y', 'openness', 'faceSize'] as const) {
+    it(`synthetic: a reading with a non-finite ${field} counts as unusable`, () => {
+      for (const bad of [NaN, Infinity, -Infinity]) {
+        const spoil = (readings: Reading[], over: Partial<Reading>) =>
+          readings.map((r, i) => (i % 10 === 5 ? { ...r, ...over } : r));
+        const spoilt = measured(spoil(still(3000), { [field]: bad }), spoil(following(), { [field]: bad }));
+        const unusable = measured(
+          spoil(still(3000), { usable: false }),
+          spoil(following(), { usable: false }),
+        );
+        expect(spoilt).toEqual(unusable);
+      }
+    });
+  }
+
   it('synthetic: says when the eyes stay still during the follow', () => {
     const travelling = { failed: 'eyes-not-travelling' };
     expect(measure(still(3000), following({ travel: 0 }), path, average)).toEqual(travelling);

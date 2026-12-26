@@ -25,15 +25,14 @@ const alpha = (cutoff: number, rate: number) => 1 / (1 + rate / (2 * Math.PI * c
 const blend = (next: number, held: number, a: number) => a * next + (1 - a) * held;
 
 function oneEuroAxis() {
-  let held: { raw: number; value: number; change?: number } | undefined;
+  let held: { raw: number; value: number; change: number } | undefined;
   return (raw: number, rate: number): number => {
     if (!held) {
-      held = { raw, value: raw };
+      held = { raw, value: raw, change: 0 };
       return raw;
     }
     const change = (raw - held.raw) * EYE_PER_FACE * rate;
-    const smoothed =
-      held.change === undefined ? change : blend(change, held.change, alpha(DERIVATIVE_CUTOFF, rate));
+    const smoothed = blend(change, held.change, alpha(DERIVATIVE_CUTOFF, rate));
     const value = blend(raw, held.value, alpha(MIN_CUTOFF + BETA * Math.abs(smoothed), rate));
     held = { raw, value, change: smoothed };
     return value;

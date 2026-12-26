@@ -28,8 +28,14 @@ function spread(values: number[]): number {
   return Math.max(NOISE_FLOOR, 1.4826 * median(values.map((v) => Math.abs(v - middle))));
 }
 
+/** A reading whose numbers cannot be worked with is as good as unusable. */
+function checked(r: Reading): Reading {
+  return [r.x, r.y, r.openness, r.faceSize].every(Number.isFinite) ? r : { ...r, usable: false };
+}
+
 function awayFromBlinks(readings: Reading[], openLevel: number): Reading[] {
-  const blinks = readings.filter((r) => r.openness < BLINK_OPENNESS * openLevel).map((r) => r.t);
+  const shut = (r: Reading) => Number.isFinite(r.openness) && r.openness < BLINK_OPENNESS * openLevel;
+  const blinks = readings.filter(shut).map((r) => r.t);
   return readings.filter((r) => r.usable && blinks.every((t) => Math.abs(r.t - t) > BLINK_MARGIN_MS));
 }
 
@@ -39,10 +45,13 @@ export function measure(
   path: Path,
   s: Smoothing,
 ): Measurement | { failed: MeasureFailure } {
-  const openLevel = median(rest.filter((r) => r.usable).map((r) => r.openness));
-  const still = awayFromBlinks(rest, openLevel);
-  const moving = awayFromBlinks(follow, openLevel);
-  if (still.length < MIN_REST || moving.length < MIN_FOLLOW) return { failed: 'too-few-readings' };
+  const sound = rest.map(checked);
+  const openLevel = median(sound.filter((r) => r.usable).map((r) => r.openness));
+  const still = awayFromBlinks(sound, openLevel);
+  const moving = awayFromBlinks(follow.map(checked), openLevel);
+  const settledFrom = (follow[0]?.t ?? 0) + SETTLING_MS;
+  const settledCount = moving.filter((r) => r.t >= settledFrom).length;
+  if (still.length < MIN_REST || settledCount < MIN_FOLLOW) return { failed: 'too-few-readings' };
 
   const smoothedStill = still.map(createSmoother(s));
   const restNoise = {
@@ -52,7 +61,7 @@ export function measure(
     rawY: spread(still.map((r) => r.y)),
   };
 
-  const settled = moving.map(createSmoother(s)).filter((r) => r.t >= follow[0].t + SETTLING_MS);
+  const settled = moving.map(createSmoother(s)).filter((r) => r.t >= settledFrom);
   const eyeX = settled.map((r) => r.x);
   const eyeY = settled.map((r) => r.y);
   let best = { r: -Infinity, delayMs: 0, travel: { x: 0, y: 0 } };
