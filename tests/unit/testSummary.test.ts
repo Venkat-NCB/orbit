@@ -1,5 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { START_FAILED, summary, warnings } from '../../scripts/test-summary.mjs';
+import { SAID, START_FAILED, summary, warnings, WEBGL2 } from '../../scripts/test-summary.mjs';
 
 const ran = (projectName: string, status: string, reason?: string, results = [status]) => ({
   projectName,
@@ -88,9 +93,46 @@ test('a model that does not start heads the summary and raises a warning for eac
   expect(lines[2]).toBe(
     '**The eye model did not start in Firefox and Playwright WebKit. This may be a fault in Orbit and has to be looked at.**',
   );
+  expect(lines).toContain(`- Firefox, 2 tests: ${START_FAILED}. Orbit eye model (worker): Error: 100% broken second line`);
   expect(warnings(report)).toHaveLength(2);
   expect(warnings(report)[0]).toBe(
     '::warning title=Eye model did not start::Firefox, 2 tests. This may be a fault in Orbit and has to be looked at. ' +
-      'not run: the eye model does not start in this browser. Orbit eye model (worker): Error: 100%25 broken%0Asecond line',
+      'not run: the eye model does not start in this browser. Orbit eye model (worker): Error: 100%25 broken second line',
   );
+});
+
+test('gives each engine’s WebGL 2, and what the eye model said in the tests that failed', () => {
+  const noted = (projectName: string, status: string, ...annotations: { type: string; description: string }[]) => ({
+    ...ran(projectName, status),
+    annotations,
+  });
+  const line = { type: SAID, description: 'Orbit eye model (worker): Error: one\r\ntwo' };
+  const text = summary(
+    reportOf(
+      noted('firefox', 'expected', { type: WEBGL2, description: 'version 150: page yes, plain worker no' }),
+      noted('webkit', 'unexpected', line),
+      noted('webkit', 'unexpected', line, { type: SAID, description: 'Orbit eye model (main page): Error: three' }),
+    ),
+  );
+  expect(text).toContain('WebGL 2 in each engine:\n\n- Firefox version 150: page yes, plain worker no\n');
+  expect(text).toContain(
+    'What the eye model said in tests that failed:\n\n' +
+      '- Playwright WebKit, 2 tests: Orbit eye model (worker): Error: one two\n' +
+      '- Playwright WebKit, 1 test: Orbit eye model (main page): Error: three\n',
+  );
+  expect(summary(report)).not.toMatch(/WebGL 2 in each|What the eye model said/);
+});
+
+test('the command writes the same text to the log and to the summary page', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'orbit-summary-'));
+  try {
+    const [file, page] = [join(folder, 'report.json'), join(folder, 'page.md')];
+    writeFileSync(file, JSON.stringify(report));
+    const script = fileURLToPath(new URL('../../scripts/test-summary.mjs', import.meta.url));
+    const run = spawnSync(process.execPath, [script, file], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: page } });
+    expect(run.stdout).toBe(summary(report));
+    expect(readFileSync(page, 'utf8')).toBe(summary(report));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

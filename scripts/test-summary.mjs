@@ -1,4 +1,4 @@
-// Turns Playwright's JSON report into the job summary: passed, failed and not run for each engine.
+// Turns Playwright's JSON report into the job summary: passed, failed and not run for each engine, and why.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -10,28 +10,38 @@ const many = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /** How a skip reason begins when the browser has what the eye model needs and it still did not start. */
 export const START_FAILED = 'not run: the eye model does not start in this browser';
+/** Notes that a test leaves in the report: what WebGL 2 its browser has, and a line that the eye model wrote. */
+export const WEBGL2 = 'WebGL 2';
+export const SAID = 'eye model';
 const LOOK = 'This may be a fault in Orbit and has to be looked at.';
+
+const oneLine = (text) => text.replace(/\s*[\r\n]+\s*/g, ' ');
 
 function whyNotRun(test) {
   const skip = test.annotations.find((a) => a.type === 'skip');
-  if (skip) return skip.description ?? 'no reason recorded';
+  if (skip) return oneLine(skip.description ?? 'no reason recorded');
   return test.results.length === 0 ? 'never reached' : 'interrupted before it finished';
 }
 
-/** For each engine of the run: its counts, and how many tests did not run for each reason. */
+/** For each engine of the run: its counts, how many tests did not run for each reason, and the notes. */
 function engines(report) {
   const tests = report.suites.flatMap(testsIn);
   return report.config.projects.map(({ name }) => {
     const count = { passed: 0, failed: 0, notRun: 0 };
     const why = new Map();
+    const said = new Map();
+    const webgl2 = new Set();
+    const more = (map, text) => map.set(text, (map.get(text) ?? 0) + 1);
     for (const test of tests.filter((t) => t.projectName === name)) {
       const column = COLUMN[test.status];
       count[column] += 1;
-      if (column !== 'notRun') continue;
-      const reason = whyNotRun(test);
-      why.set(reason, (why.get(reason) ?? 0) + 1);
+      if (column === 'notRun') more(why, whyNotRun(test));
+      for (const { type, description } of test.annotations) {
+        if (type === WEBGL2) webgl2.add(oneLine(description));
+        if (type === SAID) more(said, oneLine(description));
+      }
     }
-    return { engine: ENGINES[name] ?? name, count, why: [...why] };
+    return { engine: ENGINES[name] ?? name, count, why: [...why], said: [...said], webgl2: [...webgl2] };
   });
 }
 
@@ -44,8 +54,12 @@ export function summary(report) {
   }
   lines.push('| Engine | Passed | Failed | Not run |', '| --- | ---: | ---: | ---: |');
   for (const { engine, count } of all) lines.push(`| ${engine} | ${count.passed} | ${count.failed} | ${count.notRun} |`);
-  const reasons = all.flatMap(({ engine, why }) => why.map(([reason, times]) => `- ${engine}, ${many(times, 'test')}: ${reason}`));
-  if (reasons.length > 0) lines.push('', 'Not run, and why:', '', ...reasons);
+  const list = (title, items) => items.length > 0 && lines.push('', title, '', ...items);
+  const counted = (name) =>
+    all.flatMap((e) => e[name].map(([text, times]) => `- ${e.engine}, ${many(times, 'test')}: ${text}`));
+  list('WebGL 2 in each engine:', all.flatMap(({ engine, webgl2 }) => webgl2.map((text) => `- ${engine} ${text}`)));
+  list('Not run, and why:', counted('why'));
+  list('What the eye model said in tests that failed:', counted('said'));
   if (report.errors.length > 0) {
     lines.push('', `The run also reported ${many(report.errors.length, 'error')} outside any test: see the log.`);
   }
@@ -71,8 +85,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const file = process.argv[2];
   const report = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
   const text = report ? summary(report) : 'The browser tests wrote no report.\n';
-  // In the workflow the summary goes to its file, which leaves the log for the warnings.
+  process.stdout.write(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
-  else process.stdout.write(text);
   for (const line of report ? warnings(report) : []) console.log(line);
 }
