@@ -5,12 +5,26 @@ import { FACE_CROP, FRAME } from './pictures.ts';
 
 export const PHOTO = readFileSync(fileURLToPath(new URL('./fixtures/astronaut.png', import.meta.url))).toString('base64');
 
-export type CameraMode = 'face' | 'refused' | 'none' | 'busy' | 'silent';
+export type CameraMode = 'face' | 'follower' | 'refused' | 'none' | 'busy' | 'silent';
 
-/** Replaces the camera, before any page script runs, with the face photo at 30 frames a second or with a problem. */
+declare global {
+  interface Window {
+    /** Every stream the stand-in camera has given. */
+    standInStreams: MediaStream[];
+  }
+}
+
+/** Where the irises are in the 640 by 480 picture. */
+const IRISES = [{ x: 270.7, y: 231.9 }, { x: 369.7, y: 236.5 }];
+
+/**
+ * Replaces the camera, before any page script runs, with the face photo at 30 frames a second or with a problem.
+ * The follower's irises are slid in step with the dot that the page wants followed: a synthetic picture.
+ */
 export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Promise<void> {
   await page.addInitScript(
-    ({ mode, photo, crop, frame }) => {
+    ({ mode, photo, crop, frame, irises }) => {
+      window.standInStreams = [];
       const problems: Record<string, string> = {
         refused: 'NotAllowedError',
         none: 'NotFoundError',
@@ -23,20 +37,51 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
         const canvas = Object.assign(document.createElement('canvas'), frame);
         const context = canvas.getContext('2d')!;
         context.imageSmoothingQuality = 'high';
-        const draw = () =>
+        const face = () =>
           context.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, frame.width, frame.height);
-        draw();
+        face();
+
+        // Each iris on its own, fading out at the edge, to be laid over the photo a little to one side.
+        const size = 34;
+        const patches = irises.map(({ x, y }) => {
+          const patch = new OffscreenCanvas(size, size);
+          const c = patch.getContext('2d')!;
+          c.drawImage(canvas, x - size / 2, y - size / 2, size, size, 0, 0, size, size);
+          const fade = c.createRadialGradient(size / 2, size / 2, size / 4, size / 2, size / 2, size / 2);
+          fade.addColorStop(0, '#000');
+          fade.addColorStop(1, 'transparent');
+          c.globalCompositeOperation = 'destination-in';
+          c.fillStyle = fade;
+          c.fillRect(0, 0, size, size);
+          return patch;
+        });
+        const draw = () => {
+          face();
+          if (mode !== 'follower') return;
+          const named = document.querySelector('.task-line strong')?.textContent;
+          const orbits = [...document.querySelectorAll('.orbit')];
+          const orbit = named ? orbits.find((o) => o.querySelector('button')?.textContent === named) : document.querySelector('.lone-dot .orbit');
+          const turn = orbit?.querySelector('.orbit-turn');
+          if (!turn) return;
+          const { a, b } = new DOMMatrix(getComputedStyle(turn).transform);
+          const angle = Math.atan2(b, a);
+          // The visitor's right is the unmirrored picture's left.
+          const [dx, dy] = [-4 * Math.sin(angle), -3.5 * Math.cos(angle)];
+          irises.forEach(({ x, y }, i) => context.drawImage(patches[i], x - size / 2 + dx, y - size / 2 + dy));
+        };
         // A canvas stream gives a new frame only when the canvas is drawn again.
         setInterval(draw, 1000 / 30);
-        return canvas.captureStream(30);
+        const stream = canvas.captureStream(30);
+        window.standInStreams.push(stream);
+        return stream;
       }
 
       navigator.mediaDevices.getUserMedia = () => {
         if (mode === 'silent') return new Promise(() => {});
-        if (mode === 'face') return faceStream();
+        if (mode === 'face' || mode === 'follower') return faceStream();
         return Promise.reject(new DOMException('stand-in camera', problems[mode]));
       };
     },
-    { mode, photo: PHOTO, crop: FACE_CROP, frame: FRAME },
+    { mode, photo: PHOTO, crop: FACE_CROP, frame: FRAME, irises: IRISES },
   );
 }

@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const PORT = 4174;
+/** The built site itself, for page.spec.ts: only a build has the policy tag. */
+const SITE_PORT = 4175;
 /** A Chromium already on this machine; without it, all three engines run. */
 const chromium = process.env.ORBIT_CHROMIUM;
 
@@ -13,7 +15,9 @@ export default defineConfig({
   testDir: 'tests/browser',
   outputDir: 'test-results',
   timeout: 60_000,
-  workers: 1,
+  // The tests wait far more than they work, so they can share a machine.
+  workers: 3,
+  fullyParallel: true,
   forbidOnly: !!process.env.CI,
   use: { baseURL: `http://localhost:${PORT}/orbit/` },
   projects: chromium
@@ -23,14 +27,23 @@ export default defineConfig({
         engine('firefox', 'Desktop Firefox'),
         engine('webkit', 'Desktop Safari'),
       ],
-  webServer: {
-    command: [
-      'node scripts/copy-assets.mjs',
-      'npx vite build --config tests/browser/vite.config.ts',
-      `npx vite preview --config tests/browser/vite.config.ts --port ${PORT} --strictPort`,
-    ].join(' && '),
-    url: `http://localhost:${PORT}/orbit/tests/browser/harness.html`,
-    reuseExistingServer: false,
-    timeout: 120_000,
-  },
+  // Started one after the other. Vite allows one preview for a project unless it is told otherwise.
+  webServer: [
+    {
+      command: [
+        'node scripts/copy-assets.mjs',
+        'npx vite build --config tests/browser/vite.config.ts',
+        `npx vite preview --config tests/browser/vite.config.ts --port ${PORT} --strictPort --bypass-lock`,
+      ].join(' && '),
+      url: `http://localhost:${PORT}/orbit/tests/browser/harness.html`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      command: `npx vite build && npx vite preview --port ${SITE_PORT} --strictPort --bypass-lock`,
+      url: `http://localhost:${SITE_PORT}/orbit/`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+  ],
 });
