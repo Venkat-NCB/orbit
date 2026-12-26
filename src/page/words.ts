@@ -33,6 +33,8 @@ const FAILED: Record<Exclude<MeasureFailure, 'too-few-readings'>, string> = {
     'Your eyes were not travelling with the dot. Follow the dot itself, keep your head still, then measure again.',
   'no-clear-delay':
     'Your eyes moved, but not clearly in step with the dot. Follow the dot, keep your head still, then measure again.',
+  'perhaps-mirrored':
+    'Your eyes were not clearly in step with the dot, or your camera sends a mirrored picture. Turn mirroring off if the camera’s settings have it, follow the dot itself, then measure again.',
   'mirrored-picture':
     'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',
 };
@@ -128,7 +130,7 @@ export function markText({ plan, summary, info }: Pick<Run, 'plan' | 'summary' |
     return `Your eyes were seen for ${percent(info.eyesSeen ?? 0)}% of the task, which is not long enough to judge this run: it takes ${percent(SEEN_ENOUGH)}%. ${adviceFor(info)}`;
   }
   if (!summary.readEnough) {
-    return `For most of this task your eyes were read too seldom for any button to be pressed, so this run cannot be judged. ${adviceFor(info)}`;
+    return `For most of this task your eyes were read too seldom for presses to be reliable, so this run cannot be judged. ${adviceFor(info)}`;
   }
   if (summary.passes === null) return 'This task has no pass mark.';
   if (info.light !== 'good') return 'The pass mark is for good light, so this run is reported beside it.';

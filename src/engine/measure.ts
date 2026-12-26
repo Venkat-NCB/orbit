@@ -3,7 +3,7 @@ import { unitPosition } from './dots.ts';
 import { createSmoother } from './smooth.ts';
 import type { Measurement, Path, Reading, Smoothing } from './types.ts';
 
-export type MeasureFailure = 'too-few-readings' | 'eyes-not-travelling' | 'no-clear-delay' | 'mirrored-picture';
+export type MeasureFailure = 'too-few-readings' | 'eyes-not-travelling' | 'no-clear-delay' | 'mirrored-picture' | 'perhaps-mirrored';
 
 export interface FailedMeasure {
   failed: MeasureFailure;
@@ -110,8 +110,8 @@ export function measure(
   const { agreement, delayMs, travel, ratio } = found(eyeX);
   if (ratio < MIN_RATIO || agreement < MIN_AGREEMENT) {
     const turned = found(eyeX.map((x) => -x));
-    const wholeLap = lapGap(times, path) <= MIRRORED_LAP_GAP;
-    if (wholeLap && turned.ratio >= MIN_RATIO && turned.agreement >= MIRRORED_AGREEMENT) {
+    if (turned.ratio >= MIN_RATIO && turned.agreement >= MIRRORED_AGREEMENT) {
+      if (lapGap(times, path) > MIRRORED_LAP_GAP) return { failed: 'perhaps-mirrored', ratio, agreement };
       return { failed: 'mirrored-picture', ratio: turned.ratio, agreement: turned.agreement };
     }
     return { failed: ratio < MIN_RATIO ? 'eyes-not-travelling' : 'no-clear-delay', ratio, agreement };

@@ -35,7 +35,7 @@ test('the passage is long enough for two minutes and never speaks of Orbit', () 
 });
 
 describe('why a measurement failed', () => {
-  const rates = { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30 };
+  const rates = { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, path: 'worker' as const };
 
   test('too few readings are put down to their cause', () => {
     expect(failedText('too-few-readings', { ...rates, picturesPerSecond: 12 })).toBe(
@@ -60,13 +60,19 @@ describe('why a measurement failed', () => {
   });
 });
 
+test('a picture that may be mirrored names both causes', () => {
+  expect(failedText('perhaps-mirrored', { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, path: 'worker' as const })).toBe(
+    'Your eyes were not clearly in step with the dot, or your camera sends a mirrored picture. Turn mirroring off if the camera’s settings have it, follow the dot itself, then measure again.',
+  );
+});
+
 describe('what a run is said to have shown', () => {
   const row = (outcome: TrialRow['outcome']): TrialRow => ({ prompt: 1, named: null, pressed: null, outcome, timeMs: null });
   const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string; eyesSeen?: number; readEnough?: boolean; picturesPerSecond?: number; answersPerSecond?: number } = {}) => {
     const plan = planTask(kind, 4, 1);
     const rows = outcomes.map(row);
     const interrupted = outcomes.includes('interrupted') ? 'hidden' : null;
-    const info = { source: 'eyes', light: 'good', eyesSeen: 1, faceLostPrompts: [], picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, ...over };
+    const info = { source: 'eyes', light: 'good', eyesSeen: 1, faceLostPrompts: [], picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, path: 'worker' as const, ...over };
     return { plan, rows, summary: summarise(rows, plan, { share: info.eyesSeen, readEnough: over.readEnough ?? true }), interrupted, info } as unknown as Run;
   };
   const nine = [...Array<'correct'>(9).fill('correct'), 'missed'] as const;
@@ -109,7 +115,7 @@ describe('what a run is said to have shown', () => {
     for (const kind of ['press', 'read', 'look'] as const) {
       const text = markText(run(kind, [], { readEnough: false, answersPerSecond: 6 }));
       expect(text).toBe(
-        'For most of this task your eyes were read too seldom for any button to be pressed, so this run cannot be judged. This computer is busy. Closing other programs and plugging the laptop in may help.',
+        'For most of this task your eyes were read too seldom for presses to be reliable, so this run cannot be judged. This computer is busy. Closing other programs and plugging the laptop in may help.',
       );
     }
     expect(markText(run('press', [], { readEnough: false, picturesPerSecond: 6, answersPerSecond: 6 }))).toMatch(

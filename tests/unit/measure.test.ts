@@ -131,7 +131,7 @@ describe('synthetic measurement that fails', () => {
     };
     expect(at(3000)).toMatchObject({ failed: 'mirrored-picture' });
     expect(at(4500)).toMatchObject({ failed: 'mirrored-picture' });
-    expect(at(6000)).toMatchObject({ failed: expect.stringMatching(/^(eyes-not-travelling|no-clear-delay)$/) });
+    expect(at(6000)).toMatchObject({ failed: 'perhaps-mirrored' });
   });
 
   it('synthetic: never blames a mirror for wavering eyes that were seen on part of the lap only', () => {
