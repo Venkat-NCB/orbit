@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { flushSync } from 'react-dom';
 import type { SessionState, Step } from './session.ts';
 import { TaskLine } from './TaskLine.tsx';
 import { useSession, useSessionState } from './useSession.ts';
@@ -18,6 +20,12 @@ export function TopBar({ plain }: { plain: boolean }) {
   const { step, camera, paused, measuring } = state;
   const started = step !== 'start';
   const under = step === 'running' || measuring !== null;
+  const turnOn = useRef<HTMLButtonElement>(null);
+  const stop = () => {
+    flushSync(session.stopCamera);
+    // The button just pressed has gone. The way back takes the focus, ahead of any heading that has just appeared.
+    (turnOn.current ?? document.querySelector<HTMLButtonElement>('.start .main'))?.focus();
+  };
   const canPause = session.synthetic ? started : camera === 'on';
   return (
     <header className="bar top-bar">
@@ -27,13 +35,13 @@ export function TopBar({ plain }: { plain: boolean }) {
           {paused && !session.synthetic && ', paused'}
         </p>
         {session.synthetic && <p className="synthetic">Synthetic signal: not a person</p>}
-        {(camera === 'on' || (started && camera === 'asking')) && (
-          <button type="button" onClick={session.stopCamera}>
+        {(camera === 'on' || camera === 'asking') && (
+          <button type="button" onClick={stop}>
             Stop camera
           </button>
         )}
         {started && !session.synthetic && (camera === 'off' || camera === 'lost') && (
-          <button type="button" onClick={() => void session.turnOn()}>
+          <button ref={turnOn} type="button" onClick={() => void session.turnOn()}>
             Turn on the camera
           </button>
         )}

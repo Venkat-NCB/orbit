@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { layout, unitPosition } from '../../src/engine/dots.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
 import { withFaceCamera } from './support.ts';
 
@@ -102,6 +103,8 @@ test('a synthetic signal goes from Start to ten prompts and both exports, all la
 
   await expect(page.getByRole('heading', { name: '10 of 10 correct, 0 wrong, 0 missed' })).toBeVisible({ timeout: 45_000 });
   await expect(page.getByText('Nothing is saved unless you export it.')).toBeVisible();
+  await expect(page.getByText(/^(9\d|100)% of the time$/)).toBeVisible();
+  await expect(page.getByText('In no prompt')).toBeVisible();
   await button(page, '4').click();
   await page.getByLabel('Note on light and glasses').fill('=1+1, "thin" glasses');
 
@@ -183,6 +186,137 @@ test('Stop camera ends every track and the worker, and leaves nothing in the bro
   expect(tracks).toEqual(['ended']);
   await expect.poll(() => page.workers().length).toBe(0);
   expect(await nothingKept(page)).toEqual(NOTHING);
+});
+
+const trackStates = (page: Page) =>
+  page.evaluate(() => window.standInStreams.flatMap((stream) => stream.getTracks().map((track) => track.readyState)));
+
+test('Stop answers the open permission question for good, and a late Allow turns nothing on', async ({ page }) => {
+  await withFaceCamera(page, 'late');
+  await page.goto('');
+  await button(page, 'Start with my camera').click();
+  await expect(page.locator('.indicator')).toHaveText('Waiting for the camera');
+  await button(page, 'Stop camera').click();
+  await expect(page.locator('.indicator')).toHaveText('Camera off');
+  await expect(button(page, 'Start with my camera')).toBeFocused();
+  await page.evaluate(() => window.standInAllow());
+  await expect.poll(() => trackStates(page)).toEqual(['ended']);
+  await expect(page.locator('.indicator')).toHaveText('Camera off');
+  expect(page.workers()).toHaveLength(0);
+
+  await button(page, 'Start with my camera').click();
+  await page.evaluate(() => window.standInAllow());
+  await expect(page.locator('.indicator')).toHaveText('Camera on');
+});
+
+test('Stop during the download ends the camera, and it can be turned on again', async ({ page, browserName }) => {
+  await needsEyeModel(page, browserName);
+  await withFaceCamera(page);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/*.task', async (route) => {
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await page.goto('');
+  await button(page, 'Start with my camera').click();
+  await expect(page.getByText(/^Downloading, \d+%$/)).toBeVisible();
+  await button(page, 'Stop camera').click();
+  await expect(page.locator('.indicator')).toHaveText('Camera off');
+  await expect(button(page, 'Turn on the camera')).toBeFocused();
+  expect(await trackStates(page)).toEqual(['ended']);
+  release();
+  await page.waitForTimeout(1000);
+  expect(page.workers()).toHaveLength(0);
+
+  await button(page, 'Turn on the camera').click();
+  await expect(page.getByText('One face in view')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('.indicator')).toHaveText('Camera on');
+});
+
+/** Each dot's angle, clockwise from the top, with its animation's start time and the animation clock. */
+const dotAngles = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<{ t: number; dots: { angle: number; startTime: number }[] }>((resolve) =>
+        requestAnimationFrame(() =>
+          resolve({
+            t: document.timeline.currentTime as number,
+            dots: [...document.querySelectorAll('.orbit-turn')].map((turn) => {
+              const { a, b } = new DOMMatrix(getComputedStyle(turn).transform);
+              return { angle: (Math.atan2(b, a) * 180) / Math.PI, startTime: turn.getAnimations()[0].startTime as number };
+            }),
+          }),
+        ),
+      ),
+  );
+const apart = (a: number, b: number) => Math.abs(((((a - b) % 360) + 540) % 360) - 180);
+
+async function followsFormula(page: Page, startTimes: number[]) {
+  for (let moment = 0; moment < 3; moment++) {
+    const { t, dots } = await dotAngles(page);
+    expect(dots.map((dot) => dot.startTime)).toEqual(startTimes);
+    for (const [i, place] of layout(4).entries()) {
+      const expected = unitPosition({ ...place, lapMs: 3000, startTime: startTimes[i] }, t);
+      expect(apart(dots[i].angle, (Math.atan2(expected.x, -expected.y) * 180) / Math.PI)).toBeLessThan(1);
+    }
+    await page.waitForTimeout(230);
+  }
+}
+
+test('dots stand still while the face is lost, and are back on their formula when it returns', async ({ page, browserName }) => {
+  await needsEyeModel(page, browserName);
+  await cameraToTasks(page);
+  await button(page, 'Look without following').click();
+  await button(page, 'Start the task').click();
+  await expect(status(page)).toHaveText(/^Following/, { timeout: 15_000 });
+  const startTimes = (await dotAngles(page)).dots.map((dot) => dot.startTime);
+  await followsFormula(page, startTimes);
+
+  await page.evaluate(() => (window.standInFaceless = true));
+  await expect(status(page)).toHaveText('I can’t see your face. Paused.', { timeout: 10_000 });
+  await expect(page.locator('footer [role=status]')).toHaveText('I can’t see your face. Paused.');
+  const stood = (await dotAngles(page)).dots.map((dot) => dot.angle);
+  await page.waitForTimeout(700);
+  for (const [i, dot] of (await dotAngles(page)).dots.entries()) expect(apart(dot.angle, stood[i])).toBeLessThan(0.1);
+
+  await page.evaluate(() => (window.standInFaceless = false));
+  await expect(status(page)).not.toHaveText('I can’t see your face. Paused.', { timeout: 10_000 });
+  await followsFormula(page, startTimes);
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('Yes, for a second or more')).toBeVisible();
+});
+
+test('the camera controls, both exports and the list of runs work from the keyboard', async ({ page, browserName }) => {
+  await needsEyeModel(page, browserName);
+  await cameraToTasks(page);
+  for (let run = 0; run < 2; run++) {
+    await byKeyboard(page, 'Start the task');
+    await inTask(page);
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    if (run === 0) await byKeyboard(page, 'Next task');
+  }
+  for (const name of ['Export CSV', 'Export raw eye numbers']) {
+    await Promise.all([page.waitForEvent('download'), byKeyboard(page, name)]);
+  }
+  await byKeyboard(page, 'Show run 1');
+  await expect(page.getByText(/^Run 1:/)).toBeVisible();
+  await byKeyboard(page, 'Stop camera');
+  await expect(page.locator('.indicator')).toHaveText('Camera off');
+  await expect(button(page, 'Turn on the camera')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.indicator')).toHaveText('Camera on');
+
+  // A task stopped from the bar leaves the focus there too, not on the results.
+  await byKeyboard(page, /Tasks$/);
+  await byKeyboard(page, 'Start the task');
+  await inTask(page);
+  await page.waitForTimeout(300);
+  await byKeyboard(page, 'Stop camera');
+  await expect(page.getByRole('heading', { name: /^Interrupted: the camera was turned off/ })).toBeVisible();
+  await expect(button(page, 'Turn on the camera')).toBeFocused();
 });
 
 test('a hidden tab interrupts the task, and Esc and Credits do too', async ({ page }) => {
@@ -303,7 +437,8 @@ test('every control can be reached with Tab and works with Enter', async ({ page
   await byKeyboard(page, 'Start the task');
   await expect(page.locator('.orbit')).toHaveCount(4);
   await byKeyboard(page, 'Lights');
-  await expect(page.getByText('Pressed by hand, so not counted')).toBeVisible();
+  await expect(page.locator('.task-line')).toContainText('Pressed by hand, so not counted');
+  await expect(page.locator('footer [role=status]')).toHaveText('Pressed by hand, so not counted.');
   await byKeyboard(page, 'Show scores');
   await expect(page.getByRole('heading', { name: '0 accidental presses in 4 seconds' })).toBeVisible({ timeout: 15_000 });
   await byKeyboard(page, '5');

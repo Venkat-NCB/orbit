@@ -10,8 +10,8 @@ export function StartStep() {
       <h1>Orbit: engine test page</h1>
       <p className="lead">A prototype under test. It may not work for you yet.</p>
       <p>
-        Every button here has a dot circling it. Follow a dot with your eyes, its ring fills, and the button presses. This
-        page measures how often that happens when you mean it, and how often when you do not.
+        In the tasks, each button has a dot circling it. Following a dot with your eyes is designed to press its button.
+        This page measures how often it does, and how often a button presses when you did not mean it.
       </p>
       <p>
         Orbit uses your camera to see your eyes move. The video stays on this device. Nothing is uploaded, recorded or

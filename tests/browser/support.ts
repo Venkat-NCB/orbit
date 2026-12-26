@@ -5,12 +5,16 @@ import { FACE_CROP, FRAME } from './pictures.ts';
 
 export const PHOTO = readFileSync(fileURLToPath(new URL('./fixtures/astronaut.png', import.meta.url))).toString('base64');
 
-export type CameraMode = 'face' | 'follower' | 'refused' | 'none' | 'busy' | 'silent';
+export type CameraMode = 'face' | 'follower' | 'refused' | 'none' | 'busy' | 'silent' | 'late';
 
 declare global {
   interface Window {
     /** Every stream the stand-in camera has given. */
     standInStreams: MediaStream[];
+    /** Answers the permission question of the `late` camera. */
+    standInAllow(): void;
+    /** Takes the face out of the picture. */
+    standInFaceless: boolean;
   }
 }
 
@@ -56,6 +60,7 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
           return patch;
         });
         const draw = () => {
+          if (window.standInFaceless) return context.fillRect(0, 0, frame.width, frame.height);
           face();
           if (mode !== 'follower') return;
           const named = document.querySelector('.task-line strong')?.textContent;
@@ -78,6 +83,10 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
 
       navigator.mediaDevices.getUserMedia = () => {
         if (mode === 'silent') return new Promise(() => {});
+        if (mode === 'late') {
+          const answer = new Promise<void>((resolve) => (window.standInAllow = resolve));
+          return answer.then(faceStream);
+        }
         if (mode === 'face' || mode === 'follower') return faceStream();
         return Promise.reject(new DOMException('stand-in camera', problems[mode]));
       };
