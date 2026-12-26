@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { layout, unitPosition } from '../../src/engine/dots.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
 import { needsEyeModel, test, webgl2Here, withFaceCamera } from './support.ts';
@@ -47,8 +47,7 @@ async function cameraToTasks(page: Page) {
   await startMeasuring(page);
   const [measured, failed] = [button(page, 'Go on to the tasks'), page.getByRole('alert')];
   await expect(measured.or(failed)).toBeVisible({ timeout: 20_000 });
-  // On a machine that is too slow the measurement fails, and this names the reason that the page gives.
-  await expect(failed).toHaveCount(0);
+  if (await failed.isVisible()) throw new Error(`the measurement failed: ${await failed.innerText()}`);
   await measured.click();
 }
 
@@ -65,6 +64,16 @@ async function startMeasuring(page: Page) {
 }
 
 const inTask = (page: Page) => expect(page.getByText('Now press:')).toBeVisible();
+/** A task begins with its first reading, which gives the dots their start time. One that is cut off earlier leaves no run. */
+async function runBegun(page: Page) {
+  await inTask(page);
+  const startsIn = () =>
+    page.evaluate(() => {
+      const turn = document.querySelector('.orbit-turn')?.getAnimations()[0];
+      return turn ? (turn.startTime as number) - (document.timeline.currentTime as number) : Infinity;
+    });
+  await expect.poll(startsIn, { timeout: 15_000 }).toBeLessThan(60_000);
+}
 const status = (page: Page) => page.locator('.status');
 
 async function setHidden(page: Page, hidden: boolean) {
@@ -290,22 +299,31 @@ test('Stop during the download ends the camera, and it can be turned on again', 
   await expect(page.locator('.indicator')).toHaveText('Camera on');
 });
 
-/** Each dot's angle, clockwise from the top, with its animation's start time and the animation clock. */
+/**
+ * Each dot's angle, clockwise from the top, with its animation's start time and the animation clock. A model on the page
+ * can hold up a drawing midway. WebKit then works the angle out for the real time, while the clock still says when the
+ * drawing began. So of 20 drawings this gives the one that was held up least.
+ */
 const dotAngles = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<{ t: number; dots: { angle: number; startTime: number }[] }>((resolve) =>
-        requestAnimationFrame(() =>
-          resolve({
-            t: document.timeline.currentTime as number,
-            dots: [...document.querySelectorAll('.orbit-turn')].map((turn) => {
-              const { a, b } = new DOMMatrix(getComputedStyle(turn).transform);
-              return { angle: (Math.atan2(b, a) * 180) / Math.PI, startTime: turn.getAnimations()[0].startTime as number };
-            }),
-          }),
-        ),
-      ),
-  );
+  page.evaluate(async () => {
+    const drawing = () =>
+      new Promise<{ held: number; t: number; dots: { angle: number; startTime: number }[] }>((resolve) =>
+        requestAnimationFrame(() => {
+          const t = document.timeline.currentTime as number;
+          const dots = [...document.querySelectorAll('.orbit-turn')].map((turn) => {
+            const { a, b } = new DOMMatrix(getComputedStyle(turn).transform);
+            return { angle: (Math.atan2(b, a) * 180) / Math.PI, startTime: turn.getAnimations()[0].startTime as number };
+          });
+          resolve({ held: performance.now() - t, t, dots });
+        }),
+      );
+    let best = await drawing();
+    for (let i = 1; i < 20; i++) {
+      const next = await drawing();
+      if (next.held < best.held) best = next;
+    }
+    return best;
+  });
 const apart = (a: number, b: number) => Math.abs(((((a - b) % 360) + 540) % 360) - 180);
 
 async function followsFormula(page: Page, startTimes: number[]) {
@@ -349,7 +367,7 @@ test('the camera controls, both exports and the list of runs work from the keybo
   await cameraToTasks(page);
   for (let run = 0; run < 2; run++) {
     await byKeyboard(page, 'Start the task');
-    await inTask(page);
+    await runBegun(page);
     await page.waitForTimeout(300);
     await page.keyboard.press('Escape');
     if (run === 0) await byKeyboard(page, 'Next task');
@@ -368,7 +386,7 @@ test('the camera controls, both exports and the list of runs work from the keybo
   // A task stopped from the bar leaves the focus there too, not on the results.
   await byKeyboard(page, /Tasks$/);
   await byKeyboard(page, 'Start the task');
-  await inTask(page);
+  await runBegun(page);
   await page.waitForTimeout(300);
   await byKeyboard(page, 'Stop camera');
   await expect(page.getByRole('heading', { name: /^Interrupted: the camera was turned off/ })).toBeVisible();
@@ -460,15 +478,27 @@ test('six large dots fit a 1366 by 768 window with nothing overlapping or scroll
   }
 });
 
-/** Tabs from the top of the page until the control has the focus, and presses Enter. */
+/**
+ * Tabs from the top of the page until the control has the focus. Going on from the last control instead could leave the
+ * page: in a Firefox with a window, Tab then goes into the browser's own bar and may not come back.
+ */
+async function tabTo(page: Page, control: Locator, name: string | RegExp) {
+  await page.evaluate(() => {
+    document.body.tabIndex = -1;
+    document.body.focus();
+  });
+  for (let presses = 0; presses < 60; presses++) {
+    await page.keyboard.press('Tab');
+    if (await control.evaluate((e) => e === document.activeElement)) return;
+  }
+  throw new Error(`Tab never reached ${name}`);
+}
+
 async function byKeyboard(page: Page, name: string | RegExp, role: 'button' | 'link' = 'button') {
   const control = page.getByRole(role, { name, exact: typeof name === 'string' }).first();
   await expect(control).toBeEnabled({ timeout: 15_000 });
-  for (let presses = 0; presses < 60; presses++) {
-    if (await control.evaluate((e) => e === document.activeElement)) return page.keyboard.press('Enter');
-    await page.keyboard.press('Tab');
-  }
-  throw new Error(`Tab never reached ${name}`);
+  await tabTo(page, control, name);
+  await page.keyboard.press('Enter');
 }
 
 test('every control can be reached with Tab and works with Enter', async ({ page }) => {
@@ -486,7 +516,7 @@ test('every control can be reached with Tab and works with Enter', async ({ page
   expect(names.length).toBeGreaterThan(15);
   for (const [group, name] of [['Task', 'Look without following'], ['Dots', '2'], ['Dots', '6'], ['Dots', '4'], ['Ring', 'Around the label'], ['Window of readings', 'Half a lap'], ['Light in the room', 'Poor']]) {
     const choice = page.getByRole('group', { name: group, exact: true }).getByRole('button', { name, exact: true });
-    for (let i = 0; i < 60 && !(await choice.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press('Tab');
+    await tabTo(page, choice, `${group}: ${name}`);
     await page.keyboard.press('Enter');
     await expect(choice).toHaveAttribute('aria-pressed', 'true');
   }
