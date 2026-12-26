@@ -1,6 +1,7 @@
 import type { MeasureFailure } from '../engine/measure.ts';
 import { SEEN_ENOUGH, type TaskKind } from '../lab/trials.ts';
 import { adviceFor } from './rates.ts';
+import type { Rates } from '../lab/csv.ts';
 import type { Run } from './session.ts';
 import { INTERRUPTED } from './statusLine.ts';
 
@@ -27,16 +28,20 @@ export const TASKS: Record<TaskKind, { name: string; length: string; about: stri
   },
 };
 
-export const MEASURE_FAILED: Record<MeasureFailure | 'stopped', string> = {
-  'too-few-readings': 'There were too few readings of your eyes. Put more light on your face, then measure again.',
+const FAILED: Record<Exclude<MeasureFailure, 'too-few-readings'>, string> = {
   'eyes-not-travelling':
     'Your eyes were not travelling with the dot. Follow the dot itself, keep your head still, then measure again.',
   'no-clear-delay':
     'Your eyes moved, but not clearly in step with the dot. Follow the dot, keep your head still, then measure again.',
   'mirrored-picture':
     'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',
-  stopped: 'The measurement was stopped before it had finished. Measure again when you are ready.',
 };
+export const STOPPED = 'The measurement was stopped before it had finished. Measure again when you are ready.';
+
+export const failedText = (reason: MeasureFailure, rates: Rates): string =>
+  reason === 'too-few-readings'
+    ? `There were too few readings of your eyes. ${adviceFor(rates)} Then measure again.`
+    : FAILED[reason];
 
 const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(1)} MB`;
 
@@ -97,8 +102,13 @@ export function outcomeText({ plan, rows, summary, interrupted }: Pick<Run, 'pla
   return `${summary.correct} of ${plan.prompts.length} correct, ${summary.wrong} wrong, ${summary.missed} missed`;
 }
 
+/** Rounded down, so that a number just short of a limit is not shown as the limit. */
+export const twoPlaces = (value: number) => (Math.floor(value * 100 + 1e-9) / 100).toFixed(2).replace('-', '−');
+
 /** Rounded down, so that a share just under the mark is not shown as the mark. */
 export const percent = (share: number) => Math.floor(share * 100 + 1e-9);
+
+export const failedCount = (count: number) => plural(count, 'failed measurement', 'failed measurements');
 
 export function faceLostText({ plan, info }: Pick<Run, 'plan' | 'info'>): string {
   const { length } = info.faceLostPrompts;

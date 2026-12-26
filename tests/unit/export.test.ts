@@ -1,9 +1,14 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { layout } from '../../src/engine/dots.ts';
 import { createEngine, STARTING } from '../../src/engine/engine.ts';
 import { measure } from '../../src/engine/measure.ts';
 import type { Measurement, Path, Reading, Target } from '../../src/engine/types.ts';
-import { parseRaw, rawExport, resultsCsv, type Recording, type RunInfo } from '../../src/lab/csv.ts';
+import { parseRaw, rawExport, resultsCsv, type FailedMeasurement, type RawExport, type Recording, type RunInfo } from '../../src/lab/csv.ts';
 import { replay } from '../../src/lab/replay.ts';
 import { toReading } from '../../src/sources/eyeSignal.ts';
 import { createTaskRun, LABELS, planTask, type TaskKind, type TrialRow } from '../../src/lab/trials.ts';
@@ -91,7 +96,7 @@ function live(
     if (task === 'press' && view.prompt !== prompt) issue(t);
     prompt = view.prompt;
   }
-  const rec: Recording = { version: 1, info: { ...info, task }, path, rest, follow, readings, events };
+  const rec: Recording = { version: 2, kind: 'task', info: { ...info, task }, path, rest, follow, readings, events };
   return { rec, rows: run.rows() };
 }
 
@@ -130,6 +135,16 @@ function records(text: string): Record<string, string>[] {
     return Object.fromEntries(header.map((name, i) => [name, row[i]]));
   });
 }
+
+/** A measurement that failed because the eyes rested all through it. */
+const failed = ((): FailedMeasurement => {
+  const still = followSignal({ ...signal, travel: 0, from: 5000, to: 11000, seed: 5 });
+  const found = measure(rest, still, path, STARTING.smoothing);
+  if (!('failed' in found)) throw new Error('measured');
+  const { runId, build, source, browser, path: ran, picturesPerSecond, answersPerSecond, readingsPerSecond, lapMs, radiusPx } = info;
+  const origin = { runId, build, source, browser, path: ran, picturesPerSecond, answersPerSecond, readingsPerSecond, lapMs, radiusPx };
+  return { version: 2, kind: 'failed measurement', info: origin, ...found, path, rest, follow: still };
+})();
 
 const row: TrialRow = { prompt: 1, named: 'Music', pressed: 'Lights', outcome: 'wrong', timeMs: 1500 };
 
@@ -228,19 +243,27 @@ describe('synthetic raw export', () => {
   const { rec } = live('press', mixed, START + 5000);
 
   it('synthetic: reads back what it wrote', () => {
-    expect(parseRaw(rawExport([rec, rec]))).toEqual([rec, rec]);
+    const all = { tasks: [rec, rec], failedMeasurements: [failed] };
+    expect(parseRaw(rawExport(all))).toEqual(all);
+    expect(JSON.parse(rawExport(all)).map((r: { kind: string }) => r.kind)).toEqual(['failed measurement', 'task', 'task']);
   });
 
   it('synthetic: rejects another version in plain words', () => {
-    const other = rawExport([{ ...rec, version: 2 as 1 }]);
-    expect(() => parseRaw(other)).toThrow('This file was made by a different version of Orbit.');
+    for (const version of [1, 3]) {
+      const other = JSON.stringify([{ ...rec, version }]);
+      expect(() => parseRaw(other)).toThrow('This file was made by a different version of Orbit.');
+    }
   });
 
   it.each([
     'not json',
     '{}',
     '[null]',
-    '[{"version":1}]',
+    '[{"version":2}]',
+    JSON.stringify([{ ...rec, kind: 'failed measurement' }]),
+    JSON.stringify([{ ...failed, kind: 'task' }]),
+    JSON.stringify([{ ...failed, follow: [{}] }]),
+    JSON.stringify([{ ...failed, info: {} }]),
     JSON.stringify([{ ...rec, readings: [{}] }]),
     JSON.stringify([{ ...rec, events: [{ t: 1 }] }]),
   ])('synthetic: rejects %#, which is not a raw export, in plain words', (text) => {
@@ -255,7 +278,7 @@ describe('synthetic replay', () => {
     expect(outcomes(press.rows)).toContain('correct');
     expect(outcomes(press.rows)).toContain('wrong');
     expect(outcomes(press.rows)).toContain('missed');
-    const [back] = parseRaw(rawExport([press.rec]));
+    const { tasks: [back] } = parseRaw(rawExport({ tasks: [press.rec], failedMeasurements: [] }));
     const result = replay(back, STARTING);
     expect(result.rows).toEqual(press.rows);
     expect(result.measurement).toEqual(info.measurement);
@@ -349,7 +372,7 @@ describe('synthetic replay', () => {
     const changed = (over: Partial<Reading>) =>
       ({ ...press.rec, readings: press.rec.readings.map((r, i) => (i === at ? { ...r, ...over } : r)) });
 
-    const [back] = parseRaw(rawExport([changed({ x: NaN })]));
+    const { tasks: [back] } = parseRaw(rawExport({ tasks: [changed({ x: NaN })], failedMeasurements: [] }));
     const result = replay(back, STARTING);
     expect(result).toEqual(replay(changed({ usable: false }), STARTING));
     // Without that reading the press comes after the live one, so the prompt cannot be judged.
@@ -367,7 +390,7 @@ describe('synthetic replay', () => {
     expect(gone.every((r) => r.openness === 0 && !r.blink)).toBe(true);
     expect(rows[1].timeMs!).toBeGreaterThan(rows[2].timeMs! + 500);
 
-    const result = replay(parseRaw(rawExport([rec]))[0], STARTING);
+    const result = replay(parseRaw(rawExport({ tasks: [rec], failedMeasurements: [] })).tasks[0], STARTING);
     expect(result.rows).toEqual(rows);
     expect(result.cutShort).toEqual([]);
   });
@@ -375,5 +398,38 @@ describe('synthetic replay', () => {
   it('synthetic: a recording that cannot be measured gives the reason and no rows', () => {
     const result = replay({ ...press.rec, rest: [] }, STARTING);
     expect(result).toMatchObject({ rows: [], cutShort: [], measurement: { failed: 'too-few-readings' } });
+  });
+});
+
+describe('synthetic: the replay command', () => {
+  const run = (all: RawExport) => {
+    const folder = mkdtempSync(join(tmpdir(), 'orbit-replay-'));
+    try {
+      const file = join(folder, 'raw.json');
+      writeFileSync(file, rawExport(all));
+      const script = fileURLToPath(new URL('../../scripts/replay.mjs', import.meta.url));
+      return spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', script, file], { encoding: 'utf8' });
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  };
+
+  it('synthetic: measures a failed measurement again, and needs no task for it', () => {
+    const { stdout, stderr, status } = run({ tasks: [], failedMeasurements: [failed] });
+    expect([stderr, status]).toEqual(['', 0]);
+    expect(stdout).toContain('run-1, synthetic, lap 3 s, orbit 90 px, eyes-not-travelling when recorded');
+    expect(stdout).toMatch(/starting values +eyes-not-travelling, ratio -?\d\.\d\d, agreement -?\d\.\d\d/);
+    expect(stdout).toMatch(/no smoothing +eyes-not-travelling/);
+    expect(stdout).not.toContain('Cut short');
+  });
+
+  it('synthetic: gives tasks and failed measurements apart, and never counts an interrupted run as unseen', () => {
+    const cut = live('press', (_, named) => named, START + 1000).rec;
+    const { stdout, status } = run({ tasks: [cut], failedMeasurements: [failed] });
+    expect(status).toBe(0);
+    expect(stdout).toContain('press, 4 dots, synthetic');
+    expect(stdout).toContain('(1 interrupted)');
+    expect(stdout).not.toContain('too little to judge');
+    expect(stdout).toContain('eyes-not-travelling when recorded');
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { planTask, summarise, type TaskKind, type TrialRow } from '../../src/lab/trials.ts';
 import { PASSAGE } from '../../src/page/passage.ts';
 import type { Run } from '../../src/page/session.ts';
-import { browserName, downloadText, markText, outcomeText, plainDate } from '../../src/page/words.ts';
+import { browserName, downloadText, failedText, markText, outcomeText, plainDate } from '../../src/page/words.ts';
 
 test('the download is given in megabytes only when the browser gives a size', () => {
   expect(downloadText({ transferred: 6_715_209, stored: 15_234_319 })).toBe('Downloaded 6.7 MB (15.2 MB unpacked)');
@@ -32,6 +32,26 @@ test('the passage is long enough for two minutes and never speaks of Orbit', () 
   const text = PASSAGE.join(' ');
   expect(text.split(/\s+/).length).toBeGreaterThanOrEqual(450);
   expect(text).not.toMatch(/orbit|\u2014/i);
+});
+
+describe('why a measurement failed', () => {
+  const rates = { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30 };
+
+  test('too few readings are put down to their cause', () => {
+    expect(failedText('too-few-readings', { ...rates, picturesPerSecond: 12 })).toBe(
+      'There were too few readings of your eyes. More light on your face may help. Then measure again.',
+    );
+    const busy = failedText('too-few-readings', { ...rates, answersPerSecond: 12 });
+    expect(busy).toMatch(/This computer is busy\. .*Then measure again\.$/);
+    expect(busy).not.toMatch(/light/);
+    expect(failedText('too-few-readings', { ...rates, readingsPerSecond: 0 })).toMatch(/keeping your whole face in view/);
+  });
+
+  test('a mirrored picture is the camera’s doing, not the visitor’s', () => {
+    expect(failedText('mirrored-picture', rates)).toBe(
+      'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',
+    );
+  });
 });
 
 describe('what a run is said to have shown', () => {

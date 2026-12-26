@@ -1,11 +1,13 @@
 import { useMemo } from 'react';
 import type { Target } from '../../engine/types.ts';
 import { Dot } from '../Dot.tsx';
+import { ExportRaw } from '../ExportRaw.tsx';
+import { FailedNumbers } from '../FailedNumbers.tsx';
 import { frame, placeDots, RADIUS, type Box } from '../geometry.ts';
 import { Heading } from '../Heading.tsx';
 import { slowText } from '../rates.ts';
 import { useSession, useSessionState } from '../useSession.ts';
-import { MEASURE_FAILED } from '../words.ts';
+import { failedCount, failedText, STOPPED } from '../words.ts';
 
 const nothing = () => {};
 
@@ -21,10 +23,15 @@ function Measuring({ target, radius, win }: { target: Target | null; radius: num
 
 export function MeasureStep() {
   const session = useSession();
-  const { measuring, measured, measureFailed, settings, window: win } = useSessionState();
+  const { measuring, measured, measureFailed, failedMeasurements, settings, window: win } = useSessionState();
   if (measuring) return <Measuring target={measuring.target} radius={RADIUS[settings.size]} win={win} />;
 
   const ready = session.isReady();
+  const kept = failedMeasurements.length > 0 && (
+    <p className="quiet">
+      The raw eye numbers hold {failedCount(failedMeasurements.length)}. They are kept only until you close this page.
+    </p>
+  );
   if (measured && !session.needsMeasure()) {
     const { result, rates } = measured;
     const slow = slowText(rates);
@@ -51,18 +58,24 @@ export function MeasureStep() {
           <button type="button" disabled={!ready} onClick={session.startMeasure}>
             Measure again
           </button>
+          {kept && <ExportRaw />}
         </div>
+        {kept}
       </>
     );
   }
 
+  const attempt = measureFailed && measureFailed !== 'stopped' ? failedMeasurements.at(-1) : undefined;
   return (
     <>
       <Heading>Measure your eyes with one dot</Heading>
       {measureFailed ? (
-        <div className="notice" role="alert">
-          <p>{MEASURE_FAILED[measureFailed]}</p>
-        </div>
+        <>
+          <div className="notice" role="alert">
+            <p>{attempt ? failedText(attempt.failed, attempt.info) : STOPPED}</p>
+          </div>
+          {attempt && <FailedNumbers attempt={attempt} />}
+        </>
       ) : (
         measured && <p className="notice">The lap time or orbit size has changed, so your eyes need a new measurement.</p>
       )}
@@ -79,7 +92,9 @@ export function MeasureStep() {
         <button type="button" className="main" disabled={!ready} onClick={session.startMeasure}>
           {measureFailed ? 'Measure again' : 'Start measuring'}
         </button>
+        {kept && <ExportRaw />}
       </div>
+      {kept}
     </>
   );
 }

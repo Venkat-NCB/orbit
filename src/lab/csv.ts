@@ -1,5 +1,9 @@
+import type { FailedMeasure } from '../engine/measure.ts';
 import type { EngineConfig, Measurement, Path, Reading, Smoothing, Target } from '../engine/types.ts';
 import type { TaskKind, TrialRow } from './trials.ts';
+
+/** Of the raw export's format. Raised with every change that an older reader would get wrong. */
+const VERSION = 2;
 
 export interface Rates {
   /** Null where no camera was used, or too few pictures came to tell. */
@@ -10,20 +14,24 @@ export interface Rates {
   readingsPerSecond: number;
 }
 
-export interface RunInfo extends Rates {
+/** What is known of every recording. */
+export interface Origin extends Rates {
   runId: string;
   build: string;
-  task: TaskKind;
-  dots: number;
   source: 'eyes' | 'synthetic';
   browser: string;
   path: 'worker' | 'main page' | 'none';
+  lapMs: number;
+  radiusPx: number;
+}
+
+export interface RunInfo extends Origin {
+  task: TaskKind;
+  dots: number;
   /** The share of the time with moving dots in which the eyes could be read. */
   eyesSeen: number | null;
   /** The prompts in which the face was lost. A task without prompts counts as prompt 0. */
   faceLostPrompts: number[];
-  lapMs: number;
-  radiusPx: number;
   ring: 'orbit' | 'label';
   config: EngineConfig;
   measurement: Measurement;
@@ -33,7 +41,8 @@ export interface RunInfo extends Rates {
 }
 
 export interface Recording {
-  version: 1;
+  version: typeof VERSION;
+  kind: 'task';
   info: RunInfo;
   path: Path;
   rest: Reading[];
@@ -46,6 +55,21 @@ export interface Recording {
     /** Readings stopped coming after this moment, and the engine started afresh with the next one. */
     | { t: number; mark: 'stalled' }
   )[];
+}
+
+/** A recording with no task: the measurement before it failed, for the reason and with the numbers given. */
+export interface FailedMeasurement extends FailedMeasure {
+  version: typeof VERSION;
+  kind: 'failed measurement';
+  info: Origin;
+  path: Path;
+  rest: Reading[];
+  follow: Reading[];
+}
+
+export interface RawExport {
+  tasks: Recording[];
+  failedMeasurements: FailedMeasurement[];
 }
 
 type Cell = string | number | null;
@@ -103,8 +127,8 @@ export function resultsCsv(runs: { info: RunInfo; rows: TrialRow[] }[]): string 
   return `\uFEFF${lines.map((line) => `${line.join(',')}\r\n`).join('')}`;
 }
 
-export function rawExport(recordings: Recording[]): string {
-  return JSON.stringify(recordings);
+export function rawExport({ tasks, failedMeasurements }: RawExport): string {
+  return JSON.stringify([...failedMeasurements, ...tasks]);
 }
 
 const NOT_AN_EXPORT = 'This file is not an Orbit raw export.';
@@ -129,19 +153,25 @@ const isEvent = (e: Loose) =>
   isNumber(e.t)
   && (listOf(e.targets, isTarget) || e.named === null || typeof e.named === 'string' || e.mark === 'interrupted' || e.mark === 'stalled');
 
+const isMeasurement = ({ info, path, rest, follow }: Loose) =>
+  isObject(info) && typeof info.source === 'string' && [info.lapMs, info.radiusPx].every(isNumber)
+  && isObject(path) && isPath(path)
+  && [rest, follow].every((readings) => listOf(readings, isReading));
+
+const isTask = ({ info, readings, events }: Loose) =>
+  isObject(info)
+  && ['press', 'read', 'look', 'head'].includes(info.task as string)
+  && isNumber(info.dots)
+  && isObject(info.config) && isObject(info.measurement)
+  && listOf(readings, isReading)
+  && listOf(events, isEvent);
+
 function isRecording(r: Loose): boolean {
-  const { info } = r;
-  return isObject(info)
-    && ['press', 'read', 'look', 'head'].includes(info.task as string)
-    && typeof info.source === 'string'
-    && [info.dots, info.lapMs].every(isNumber)
-    && isObject(info.config) && isObject(info.measurement)
-    && isObject(r.path) && isPath(r.path)
-    && [r.rest, r.follow, r.readings].every((readings) => listOf(readings, isReading))
-    && listOf(r.events, isEvent);
+  if (!isMeasurement(r)) return false;
+  return r.kind === 'failed measurement' ? typeof r.failed === 'string' : r.kind === 'task' && isTask(r);
 }
 
-export function parseRaw(text: string): Recording[] {
+export function parseRaw(text: string): RawExport {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -151,8 +181,12 @@ export function parseRaw(text: string): Recording[] {
   if (!Array.isArray(data)) throw new Error(NOT_AN_EXPORT);
   for (const item of data) {
     if (!isObject(item) || item.version === undefined) throw new Error(NOT_AN_EXPORT);
-    if (item.version !== 1) throw new Error(OTHER_VERSION);
+    if (item.version !== VERSION) throw new Error(OTHER_VERSION);
     if (!isRecording(item)) throw new Error(NOT_AN_EXPORT);
   }
-  return data as Recording[];
+  const all = data as (Recording | FailedMeasurement)[];
+  return {
+    tasks: all.filter((r) => r.kind === 'task'),
+    failedMeasurements: all.filter((r) => r.kind === 'failed measurement'),
+  };
 }

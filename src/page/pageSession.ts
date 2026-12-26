@@ -25,7 +25,7 @@ export function createPageSession(): Session {
     startEyeModel,
     takeFrame: (video) => createImageBitmap(video),
     seed: () => Math.floor(Math.random() * 2 ** 32),
-    runId: (count) => `${opened} run ${count}`,
+    idFor: (name) => `${opened} ${name}`,
   });
 }
 
@@ -38,7 +38,7 @@ export function connect(session: Session): () => void {
     if (event.key === 'Escape') session.pause();
   };
   const onLeave = (event: BeforeUnloadEvent) => {
-    if (session.state.get().unexported) event.preventDefault();
+    if (session.hasUnexported()) event.preventDefault();
   };
   document.addEventListener('visibilitychange', onVisibility);
   addEventListener('resize', onResize);

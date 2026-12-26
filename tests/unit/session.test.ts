@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { STARTING } from '../../src/engine/engine.ts';
 import { unitPosition } from '../../src/engine/dots.ts';
+import { measure } from '../../src/engine/measure.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
 import { replay } from '../../src/lab/replay.ts';
 import { createSession, type Session, type SessionDeps } from '../../src/page/session.ts';
@@ -33,7 +34,7 @@ function shutEyes(): FacePoints {
 }
 
 /** A session with a hand-driven clock, camera and eye model. The engine, tasks and signal code are the real ones. */
-function setUp(over: Partial<SessionDeps> = {}) {
+function setUp(over: Partial<SessionDeps> = {}, syntheticMs = FRAME_MS) {
   let now = 1000;
   let hidden = false;
   const timers = new Set<{ ms: number; next: number; call: () => void }>();
@@ -62,7 +63,8 @@ function setUp(over: Partial<SessionDeps> = {}) {
     build: 'test',
     browser: 'a test',
     now: () => now,
-    every(ms, call) {
+    every(asked, call) {
+      const ms = asked === FRAME_MS ? syntheticMs : asked;
       const timer = { ms, next: now + ms, call };
       timers.add(timer);
       return () => timers.delete(timer);
@@ -107,7 +109,7 @@ function setUp(over: Partial<SessionDeps> = {}) {
       return { width: 640, height: 480, close: () => (mine.closed = true) } as unknown as ImageBitmap;
     },
     seed: () => 7,
-    runId: (n) => `run-${n}`,
+    idFor: (name) => `test ${name}`,
     ...over,
   });
   const close = session.open();
@@ -217,7 +219,7 @@ describe('a whole run', () => {
       if (input === 'camera') expect(run.info.picturesPerSecond).toBeCloseTo(1000 / FRAME_MS, 0);
       else expect(run.info.picturesPerSecond).toBeNull();
 
-      const [recording] = parseRaw(s.session.exportRaw());
+      const { tasks: [recording] } = parseRaw(s.session.exportRaw());
       const again = replay(recording, recording.info.config);
       expect(again.cutShort).toEqual([]);
       expect(again.rows).toEqual(run.rows);
@@ -241,7 +243,7 @@ describe('a whole run', () => {
     await s.pass(130_000, done(s));
     const [run] = at(s.session).runs;
     expect(run.summary).toMatchObject({ correct: 8, wrong: 1, missed: 1, passes: false });
-    const [recording] = parseRaw(s.session.exportRaw());
+    const { tasks: [recording] } = parseRaw(s.session.exportRaw());
     expect(replay(recording, recording.info.config).rows).toEqual(run.rows);
   });
 
@@ -318,7 +320,7 @@ describe('a task that is interrupted', () => {
       expect(runs[0].summary).toMatchObject({ missed: 0, interrupted: true, passes: null });
       expect(s.session.live.get().status).toMatch(/^Task interrupted/);
 
-      const [recording] = parseRaw(s.session.exportRaw());
+      const { tasks: [recording] } = parseRaw(s.session.exportRaw());
       const marks = recording.events.slice(-2);
       expect(marks).toEqual([{ t: marks[0].t, mark: 'interrupted' }, { t: marks[0].t, targets: [] }]);
       expect(replay(recording, recording.info.config).rows.map((row) => row.outcome)).toEqual(['correct', 'interrupted']);
@@ -409,6 +411,83 @@ describe('a measurement that fails', () => {
     await s.pass(4000);
     s.hide(true);
     expect(at(s.session)).toMatchObject({ measuring: null, measureFailed: 'stopped', measured: null });
+  });
+});
+
+describe('what a failed measurement leaves behind', () => {
+  const failedOnce = async (s: Setup) => {
+    s.session.startMeasure();
+    await s.pass(20_000, () => !at(s.session).measuring);
+    expect(at(s.session).measureFailed).not.toBeNull();
+  };
+
+  test('is its readings and its reason, which the export holds and measuring again repeats', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    await failedOnce(s);
+    const follow = obedient(s);
+    // The same eyes, before a camera that sends its picture mirrored.
+    s.eyes.look = (t) => {
+      const [{ points, ...rest }] = follow(t);
+      const away = points[468].x - (points[33].x + points[133].x) / 2;
+      return [{ ...rest, points: points.map((p, i) => (i === 468 || i === 473 ? { ...p, x: p.x - 2 * away } : p)) }];
+    };
+    await failedOnce(s);
+    s.eyes.look = () => [];
+    await failedOnce(s);
+
+    const { tasks, failedMeasurements } = parseRaw(s.session.exportRaw());
+    expect(tasks).toEqual([]);
+    expect(failedMeasurements).toEqual(at(s.session).failedMeasurements);
+    expect(failedMeasurements.map(({ failed }) => failed)).toEqual(['eyes-not-travelling', 'mirrored-picture', 'too-few-readings']);
+    for (const { info, path, rest, follow, failed, ratio, agreement } of failedMeasurements) {
+      expect(info).toMatchObject({ source: 'eyes', path: 'worker', lapMs: 3000, radiusPx: 120 });
+      expect(info.picturesPerSecond).toBeCloseTo(1000 / FRAME_MS, 0);
+      expect(path.lapMs).toBe(3000);
+      expect([rest.length, follow.length]).toEqual([expect.closeTo(61, -1), expect.closeTo(182, -1)]);
+      expect(measure(rest, follow, path, STARTING.smoothing)).toEqual({ failed, ratio, agreement });
+    }
+    expect(new Set(failedMeasurements.map(({ info }) => info.runId)).size).toBe(3);
+  });
+
+  test('is asked about before the page is left, until the raw numbers are exported', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    expect(s.session.hasUnexported()).toBe(false);
+    await failedOnce(s);
+    expect(s.session.hasUnexported()).toBe(true);
+    s.eyes.look = obedient(s);
+    s.session.startMeasure();
+    await s.pass(20_000, () => !at(s.session).measuring);
+    expect(at(s.session).measured).not.toBeNull();
+    s.session.startTask();
+    await s.pass(3000);
+    s.session.pause();
+    // The CSV has no place for a failed measurement, and the raw numbers do not stand in for the CSV.
+    s.session.exportCsv();
+    expect(s.session.hasUnexported()).toBe(true);
+    const { tasks, failedMeasurements } = parseRaw(s.session.exportRaw());
+    expect([tasks.length, failedMeasurements.length]).toEqual([1, 1]);
+    expect(s.session.hasUnexported()).toBe(false);
+  });
+
+  test('is nothing if it was stopped before its end', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    s.session.startMeasure();
+    await s.pass(4000);
+    s.session.pause();
+    expect(at(s.session)).toMatchObject({ measureFailed: 'stopped', failedMeasurements: [] });
+    expect(s.session.hasUnexported()).toBe(false);
+  });
+
+  test('says synthetic when the eyes were made up', async () => {
+    // Made-up eyes that give two readings a second.
+    const s = setUp({ input: 'synthetic' }, 500);
+    await s.session.turnOn();
+    await failedOnce(s);
+    const { failedMeasurements: [failed] } = parseRaw(s.session.exportRaw());
+    expect(failed).toMatchObject({ failed: 'too-few-readings', info: { source: 'synthetic', path: 'none', picturesPerSecond: null } });
   });
 });
 
@@ -725,7 +804,7 @@ test('comfort and note go into both exports, and only the results export settles
   s.session.rate(0, 4);
   s.session.note(0, 'glasses, "thin"');
   expect(at(s.session).unexported).toBe(true);
-  expect(parseRaw(s.session.exportRaw())[0].info).toMatchObject({ comfort: 4, note: 'glasses, "thin"' });
+  expect(parseRaw(s.session.exportRaw()).tasks[0].info).toMatchObject({ comfort: 4, note: 'glasses, "thin"' });
   expect(at(s.session).unexported).toBe(true);
   expect(s.session.exportCsv()).toContain('"glasses, ""thin"""');
   expect(at(s.session).unexported).toBe(false);
@@ -737,7 +816,7 @@ describe('how long the eyes were seen', () => {
   /** The export's own numbers, checked against a replay of it. */
   function seenIn(s: Setup) {
     const [run] = at(s.session).runs;
-    const [recording] = parseRaw(s.session.exportRaw());
+    const { tasks: [recording] } = parseRaw(s.session.exportRaw());
     const again = replay(recording, recording.info.config);
     expect(again.seen).toEqual({ share: run.info.eyesSeen, lostPrompts: run.info.faceLostPrompts });
     return run;
@@ -830,7 +909,7 @@ test('a stall that empties the live rings empties them in a replay too', async (
   answerIt();
   await late;
   await s.pass(130_000, done(s));
-  const [recording] = parseRaw(s.session.exportRaw());
+  const { tasks: [recording] } = parseRaw(s.session.exportRaw());
   expect(replay(recording, recording.info.config).rows).toEqual(at(s.session).runs[0].rows);
 });
 

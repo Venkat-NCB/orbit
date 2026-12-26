@@ -106,8 +106,8 @@ test('a synthetic signal goes from Start to ten prompts and both exports, all la
     expect(line.split(',')[source]).toBe('synthetic');
     expect(line).toContain(`"'=1+1, ""thin"" glasses"`);
   }
-  const raw = parseRaw(await saved(page, 'Export raw eye numbers'));
-  expect(raw.map(({ info }) => [info.source, info.path, info.comfort])).toEqual([['synthetic', 'none', 4]]);
+  const { tasks } = parseRaw(await saved(page, 'Export raw eye numbers'));
+  expect(tasks.map(({ info }) => [info.source, info.path, info.comfort])).toEqual([['synthetic', 'none', 4]]);
   expect(await nothingKept(page)).toEqual(NOTHING);
 });
 

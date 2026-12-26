@@ -1,20 +1,19 @@
 import { useState } from 'react';
 import { Choice } from '../Choice.tsx';
 import { Heading } from '../Heading.tsx';
-import { saveFile } from '../saveFile.ts';
+import { ExportRaw } from '../ExportRaw.tsx';
+import { fileStart, saveFile } from '../saveFile.ts';
 import { useSession, useSessionState } from '../useSession.ts';
-import { faceLostText, markText, outcomeText, percent, runTitle } from '../words.ts';
+import { faceLostText, failedCount, markText, outcomeText, percent, runTitle } from '../words.ts';
 
 const COMFORT = [1, 2, 3, 4, 5];
 
 export function ResultsStep() {
   const session = useSession();
-  const { runs, unexported } = useSessionState();
+  const { runs, unexported, failedMeasurements } = useSessionState();
   const [chosen, setChosen] = useState(runs.length - 1);
   const run = runs[chosen];
   const { comfort, note, light } = run.info;
-  // The file's own name says when its numbers are made up.
-  const file = `orbit-${session.synthetic ? 'synthetic-' : ''}build-${__BUILD__}`;
   return (
     <>
       <Heading>{outcomeText(run)}</Heading>
@@ -46,18 +45,14 @@ export function ResultsStep() {
         <button type="button" className="main" onClick={() => session.goTo('tasks')}>
           Next task
         </button>
-        <button type="button" onClick={() => saveFile(`${file}-results.csv`, 'text/csv', session.exportCsv())}>
+        <button type="button" onClick={() => saveFile(`${fileStart(session.synthetic)}-results.csv`, 'text/csv', session.exportCsv())}>
           Export CSV
         </button>
-        <button
-          type="button"
-          onClick={() => saveFile(`${file}-raw-eye-numbers.json`, 'application/json', session.exportRaw())}
-        >
-          Export raw eye numbers
-        </button>
+        <ExportRaw />
       </div>
       <p className="quiet">
         Nothing is saved unless you export it. {unexported ? 'These runs are not in a CSV yet.' : 'The last CSV holds every run.'}
+        {failedMeasurements.length > 0 && ` The raw eye numbers also hold ${failedCount(failedMeasurements.length)}.`}
       </p>
       {runs.length > 1 && (
         <table className="runs">

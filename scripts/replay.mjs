@@ -2,6 +2,7 @@
 // Use: node --experimental-strip-types scripts/replay.mjs <file>
 import { readFileSync } from 'node:fs';
 import { scaledForLap, STARTING } from '../src/engine/engine.ts';
+import { measure } from '../src/engine/measure.ts';
 import { parseRaw } from '../src/lab/csv.ts';
 import { replay } from '../src/lab/replay.ts';
 import { summarise } from '../src/lab/trials.ts';
@@ -56,7 +57,7 @@ function score(recordings, over) {
     const summary = summarise(result.rows, { kind: rec.info.task, dots: rec.info.dots }, result.seen.share);
     for (const key of Object.keys(sum)) sum[key] += summary[key];
     if (summary.interrupted) interrupted += 1;
-    if (!summary.seenEnough) unseen += 1;
+    else if (!summary.seenEnough) unseen += 1;
   }
   const unmeasured = `${failures.length} not measured: ${[...new Set(failures)].join(', ')}`;
   if (measured === 0) return { counts: unmeasured, cutShort: '' };
@@ -82,15 +83,40 @@ function columns(name, recordings) {
   return [counts, ['cut short', ...results.map((result) => result.cutShort)]];
 }
 
-try {
-  const groups = group(read(process.argv[2]));
+/** Of the settings, only the smoothing has a part in the measurement. */
+function measuredAgain({ rest, follow, path }, over) {
+  const found = measure(rest, follow, path, over.smoothing ?? STARTING.smoothing);
+  const two = (value) => value.toFixed(2);
+  if (!('failed' in found)) return `measured, ratio ${two(found.ratio)}, delay ${found.delayMs} ms`;
+  return found.ratio === null ? found.failed : `${found.failed}, ratio ${two(found.ratio)}, agreement ${two(found.agreement)}`;
+}
+
+function showFailed(attempts) {
+  const ways = SETTINGS.filter(([, over]) => over.smoothing || Object.keys(over).length === 0);
+  console.log('Failed measurements, which have no task, measured again:');
+  for (const attempt of attempts) {
+    const { runId, source, lapMs, radiusPx } = attempt.info;
+    console.log(`\n${runId}, ${source}, lap ${lapMs / 1000} s, orbit ${radiusPx} px, ${attempt.failed} when recorded`);
+    console.log(table(ways.map(([name, over]) => [name, measuredAgain(attempt, over)])));
+  }
+}
+
+function showTasks(tasks) {
   const all = [
     ['setting', ...SETTINGS.map(([name]) => name)],
-    ...[...groups].flatMap(([name, recordings]) => columns(name, recordings)),
+    ...[...group(tasks)].flatMap(([name, recordings]) => columns(name, recordings)),
   ];
   console.log('Each cell: correct / wrong / missed / accidental.');
   console.log('Cut short: these prompts ended when the live press came, so a slower setting has to be tried live.');
   console.log(table(all[0].map((_, row) => all.map((column) => column[row]))));
+}
+
+try {
+  const { tasks, failedMeasurements } = read(process.argv[2]);
+  if (tasks.length > 0) showTasks(tasks);
+  if (tasks.length > 0 && failedMeasurements.length > 0) console.log();
+  if (failedMeasurements.length > 0) showFailed(failedMeasurements);
+  if (tasks.length + failedMeasurements.length === 0) console.log('This export holds no recordings.');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

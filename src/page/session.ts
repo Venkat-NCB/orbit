@@ -2,7 +2,10 @@ import { layout } from '../engine/dots.ts';
 import { createEngine, scaledForLap, STARTING } from '../engine/engine.ts';
 import { measure, type MeasureFailure } from '../engine/measure.ts';
 import type { EngineConfig, EngineOutput, Measurement, Path, Reading, Target } from '../engine/types.ts';
-import { rawExport, resultsCsv, type Rates, type Recording, type RunInfo } from '../lab/csv.ts';
+import {
+  rawExport, resultsCsv,
+  type FailedMeasurement, type Origin, type Rates, type Recording, type RunInfo,
+} from '../lab/csv.ts';
 import { eyesSeen } from '../lab/seen.ts';
 import {
   createTaskRun, LABELS, planTask, STILL_MS, summarise,
@@ -34,7 +37,8 @@ export interface SessionDeps {
   startEyeModel: typeof startEyeModel;
   takeFrame(video: HTMLVideoElement): Promise<ImageBitmap>;
   seed(): number;
-  runId(count: number): string;
+  /** Makes a name for a recording, such as `run 1`, that no other page's recording has. */
+  idFor(name: string): string;
 }
 
 export type Step = 'start' | 'position' | 'measure' | 'tasks' | 'running' | 'results';
@@ -97,9 +101,14 @@ export interface SessionState {
   measuring: { phase: 'still' | 'settle' | 'follow'; target: Target | null } | null;
   measured: Measured | null;
   measureFailed: MeasureFailure | 'stopped' | null;
+  /** Every measurement that ran to its end and failed. */
+  failedMeasurements: FailedMeasurement[];
   task: TaskShown | null;
   runs: Run[];
+  /** Some run is not in a CSV, or has changed since. */
   unexported: boolean;
+  /** Some failed measurement is not in a raw export, the only place for it. */
+  failedUnexported: boolean;
   interrupted: InterruptReason | null;
 }
 
@@ -215,9 +224,11 @@ export function createSession(deps: SessionDeps) {
     measuring: null,
     measured: null,
     measureFailed: null,
+    failedMeasurements: [],
     task: null,
     runs: [],
     unexported: false,
+    failedUnexported: false,
     interrupted: null,
   });
   const live = createStore<LiveState>({
@@ -483,13 +494,35 @@ export function createSession(deps: SessionDeps) {
     }
   }
 
+  function originOf(name: string, rates: Rates, { lapMs }: Path, radiusPx: number): Origin {
+    return {
+      runId: deps.idFor(name),
+      build: deps.build,
+      source: synthetic ? 'synthetic' : 'eyes',
+      browser: deps.browser,
+      path: modelPath,
+      ...rates,
+      lapMs,
+      radiusPx,
+    };
+  }
+
   function endMeasure({ target, rest, follow, pictures }: Measuring) {
     const { startAngle, direction, lapMs, startTime, radius } = target;
     const path = { startAngle, direction, lapMs, startTime };
     const result = measure(rest, follow, path, STARTING.smoothing);
-    measuring = null;
-    if ('failed' in result) return state.set({ measuring: null, measureFailed: result.failed });
     const rates = ratesOf(follow, pictures);
+    measuring = null;
+    if ('failed' in result) {
+      const { failedMeasurements } = state.get();
+      const info = originOf(`failed measurement ${failedMeasurements.length + 1}`, rates, path, radius);
+      return state.set({
+        measuring: null,
+        measureFailed: result.failed,
+        failedMeasurements: [...failedMeasurements, { version: 2, kind: 'failed measurement', info, ...result, path, rest, follow }],
+        failedUnexported: true,
+      });
+    }
     state.set({ measuring: null, measured: { result, rates, radius, path, rest, follow } });
   }
 
@@ -630,18 +663,11 @@ export function createSession(deps: SessionDeps) {
     const { path, rest, follow, result, radius } = j.measured;
     const run: Run = {
       info: {
-        runId: deps.runId(runs.length + 1),
-        build: deps.build,
+        ...originOf(`run ${runs.length + 1}`, ratesOf(j.readings, j.pictures), path, radius),
         task: j.plan.kind,
         dots: j.plan.dots,
-        source: synthetic ? 'synthetic' : 'eyes',
-        browser: deps.browser,
-        path: modelPath,
-        ...ratesOf(j.readings, j.pictures),
         eyesSeen: seen.share,
         faceLostPrompts: seen.lostPrompts,
-        lapMs: path.lapMs,
-        radiusPx: radius,
         ring: j.ring,
         config: j.config,
         measurement: result,
@@ -653,7 +679,7 @@ export function createSession(deps: SessionDeps) {
       rows,
       summary: summarise(rows, j.plan, seen.share),
       interrupted,
-      recording: { version: 1, path, rest, follow, readings: j.readings, events: j.events },
+      recording: { version: 2, kind: 'task', path, rest, follow, readings: j.readings, events: j.events },
     };
     clearLive();
     state.set({ step: 'results', task: null, runs: [...runs, run], unexported: true, interrupted });
@@ -822,8 +848,14 @@ export function createSession(deps: SessionDeps) {
       state.set({ unexported: false });
       return text;
     },
-    exportRaw: (): string =>
-      rawExport(state.get().runs.map((run) => ({ ...run.recording, info: run.info }))),
+    exportRaw(): string {
+      const { runs, failedMeasurements } = state.get();
+      const text = rawExport({ tasks: runs.map((run) => ({ ...run.recording, info: run.info })), failedMeasurements });
+      state.set({ failedUnexported: false });
+      return text;
+    },
+    /** Whether leaving would lose something, so that the browser should ask first. */
+    hasUnexported: () => state.get().unexported || state.get().failedUnexported,
   };
 }
 
