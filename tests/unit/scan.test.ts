@@ -88,8 +88,16 @@ describe('addresses in the build', () => {
     String.raw`a="\x68ttps://example.com/x"`,
     '<a href="https:&#47;&#x2F;example.com/x">',
     '<a href="https&colon;&sol;&sol;example&period;com/x">',
+    '<a href="https:&#47&#x2F&#101xample.com/x">',
+    '<a href="https:&#0000000047;&#x0000000002F;example.com/x">',
+    String.raw`a="https:\u{0000002f}\u{000000002F}example.com/x"`,
   ])('reads through escapes in %s', (content) => {
     expect(found({ 'dist/a.html': content }).map((p) => p.address)).toContain('https://example.com/x');
+  });
+
+  test('finds an address as it is written, also where reading its escapes would hide it', () => {
+    const problems = found({ 'dist/a.js': 'a="//&quot;.example.com/x"; b="https://example.com&#32;/x"' }, [entry('a.js', 'https://example.com')]);
+    expect(problems.map((p) => p.address)).toContain('https://example.com&#32;/x');
   });
 
   test.each(['\xc3\xa9vil', '\\@evil.example', '\x7fevil', '\xa0evil'])(
@@ -144,9 +152,22 @@ describe('addresses in the build', () => {
     `({"src": '${PLANTED}'})`,
     `e.setAttribute("src","${PLANTED}")`,
     `e.setAttributeNS(null, 'href', '${PLANTED}')`,
+    `window.open("${PLANTED}")`,
+    `open('${PLANTED}', '_blank')`,
+    `location.assign("${PLANTED}")`,
+    `location.replace(\`${PLANTED}\`)`,
+    `image.srcset="${PLANTED}"`,
+    `video.poster = '${PLANTED}'`,
+    `new Audio("${PLANTED}")`,
+    String.raw`window.open("https:\x2f\x2fexample.com/a.js")`,
   ])('an address that loads something fails even when it is listed: %s', (content) => {
     const list = [PLANTED, '//example.com/a.css', '//example.com/a.png)}'].map((a) => entry('a.js', a));
     expect(found({ 'dist/a.js': content }, list).map((p) => p.reason)).toEqual(['in a place that loads something']);
+  });
+
+  test('the same calls with an address of Orbit’s own pass', () => {
+    const code = 'window.open("/orbit/a"); location.assign("#credits"); i.srcset="/orbit/a 1x"; v.poster="b"; new Audio(url); x.open("GET", u)';
+    expect(found({ 'dist/a.js': code })).toEqual([]);
   });
 
   test.each(['preconnect', 'dns-prefetch', 'prefetch'])('a %s hint fails', (hint) => {

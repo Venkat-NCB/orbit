@@ -29,7 +29,7 @@ const ATTRIBUTE = String.raw`(?:src|srcset|href|data|poster|xlink:href)`;
 const LOADING = [
   String.raw`<(?:script|link|img|image|source|iframe|video|audio|embed|object|use|base)\b[^<>]*?\s${ATTRIBUTE}\s*=\s*["']?\s*${OUTSIDE}`,
   String.raw`(?:url\(|@import\s)\s*["']?\s*${OUTSIDE}`,
-  String.raw`(?:\b(?:fetch|import|importScripts|Request|Worker|SharedWorker|WebSocket|EventSource|sendBeacon)\s*\(|\bfrom|\bimport|\.src\s*=)\s*${LITERAL}`,
+  String.raw`(?:\b(?:fetch|import|importScripts|Request|Audio|open|location\.assign|location\.replace|Worker|SharedWorker|WebSocket|EventSource|sendBeacon)\s*\(|\bfrom|\bimport|\.(?:src|srcset|poster)\s*=)\s*${LITERAL}`,
   String.raw`\.open\s*\(\s*["'\x60][a-z]+["'\x60]\s*,\s*${LITERAL}`,
   String.raw`(?<![\w$.])["']?(?:src|srcset)["']?\s*:\s*${LITERAL}`,
   String.raw`\bsetAttribute(?:NS)?\s*\((?:\s*null\s*,)?\s*["'\x60]${ATTRIBUTE}["'\x60]\s*,\s*${LITERAL}`,
@@ -54,7 +54,7 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|heic|tiff?|svg)$/i;
 const PICTURE_STARTS = ['\x89PNG\r\n\x1a\n', '\xff\xd8\xff', 'GIF87a', 'GIF89a'];
 
 const NAMED = { amp: '&', apos: "'", colon: ':', gt: '>', lt: '<', period: '.', quot: '"', sol: '/' };
-const ESCAPE = /\\x([\da-f]{2})|\\u([\da-f]{4})|\\u\{([\da-f]{1,6})\}|&#x([\da-f]{1,6});|&#(\d{1,7});|&([a-z]+);|\\\//gi;
+const ESCAPE = /\\x([\da-f]{2})|\\u([\da-f]{4})|\\u\{0*([\da-f]{1,6})\}|&#x0*([\da-f]{1,6});?|&#0*(\d{1,7});?|&([a-z]+);|\\\//gi;
 
 /** The text as a browser would read its strings: escapes and HTML entities turned into their characters. */
 const decode = (text) =>
@@ -114,17 +114,18 @@ function scanBuild(dist, list, fixtures) {
     if (wholeFile(name) && entries.some((e) => e.sha256 === sha256(content))) continue;
 
     // One character for each byte, so that binary files are read too.
-    const text = decode(content.toString('latin1'));
+    const written = content.toString('latin1');
+    const texts = [written, decode(written)];
     const allowed = new Set(entries.map((e) => e.address));
-    const addresses = new Set(ADDRESSES.flatMap((pattern) => text.match(pattern) ?? []));
+    const addresses = new Set(texts.flatMap((text) => ADDRESSES.flatMap((pattern) => text.match(pattern) ?? [])));
     for (const address of addresses) {
       if (!allowed.has(address)) problems.push({ file, address, reason: 'not on the list for this file' });
     }
-    const loads = LOADING.map((pattern) => text.match(pattern)).find(Boolean);
+    const loads = texts.flatMap((text) => LOADING.map((pattern) => text.match(pattern))).find(Boolean);
     if (loads) problems.push({ file, address: loads[0], reason: 'in a place that loads something' });
-    const unseen = text.match(UNSEEN);
+    const unseen = texts.map((text) => text.match(UNSEEN)).find(Boolean);
     if (unseen) problems.push({ file, address: unseen[0], reason: 'a way out that the proxy may not see' });
-    if (file.endsWith('.html') && HINT.test(text)) problems.push({ file, reason: 'a connection hint' });
+    if (file.endsWith('.html') && texts.some((text) => HINT.test(text))) problems.push({ file, reason: 'a connection hint' });
   }
   return problems;
 }
