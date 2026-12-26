@@ -654,7 +654,7 @@ export function createSession(deps: SessionDeps) {
     }
     if (counted !== null) return say(pressedLine(counted));
     if (view.phase === 'still' && out.state !== 'face-lost') return say(j.afterPress ? null : '');
-    say(engineLine(out, { lastFollowed: j.lastFollowed, faces }));
+    say(engineLine(out, { lastFollowed: j.lastFollowed, faces, rates: ratesNow(deps.now()) }));
   }
 
   /** Ends the task. An interrupted one has already recorded its mark. */
@@ -662,7 +662,7 @@ export function createSession(deps: SessionDeps) {
     j.events.push({ t, targets: [] });
     job = null;
     const rows = j.run!.rows();
-    const seen = eyesSeen(j.readings, j.events, j.plan.kind === 'press');
+    const seen = eyesSeen(j.readings, j.events, j.plan.kind === 'press', j.config.windowShareOfLap);
     const { runs } = state.get();
     const { path, rest, follow, result, radius } = j.measured;
     const run: Run = {
@@ -681,7 +681,7 @@ export function createSession(deps: SessionDeps) {
       },
       plan: j.plan,
       rows,
-      summary: summarise(rows, j.plan, seen.share),
+      summary: summarise(rows, j.plan, seen),
       interrupted,
       recording: { version: 2, kind: 'task', path, rest, follow, readings: j.readings, events: j.events },
     };
@@ -763,13 +763,20 @@ export function createSession(deps: SessionDeps) {
     model!.moveToMainPage();
   }
 
+  const ratesNow = (now: number) => ({
+    picturesPerSecond: rolling.pictures.rate(now),
+    answersPerSecond: rolling.answers.rate(now),
+    readingsPerSecond: rolling.readings.rate(now),
+  });
+
   function showRate(now: number) {
     if (state.get().paused) return;
     const whole = (rate: number | null) => rate && Math.round(rate);
+    const { picturesPerSecond, answersPerSecond, readingsPerSecond } = ratesNow(now);
     state.set({
-      picturesPerSecond: whole(rolling.pictures.rate(now)),
-      answersPerSecond: whole(rolling.answers.rate(now)),
-      readingsPerSecond: whole(rolling.readings.rate(now)),
+      picturesPerSecond: whole(picturesPerSecond),
+      answersPerSecond: whole(answersPerSecond),
+      readingsPerSecond: whole(readingsPerSecond),
     });
   }
 

@@ -123,6 +123,9 @@ export function markText({ plan, summary, info }: Pick<Run, 'plan' | 'summary' |
   if (!summary.seenEnough) {
     return `Your eyes were seen for ${percent(info.eyesSeen ?? 0)}% of the task, which is not long enough to judge this run: it takes ${percent(SEEN_ENOUGH)}%. ${adviceFor(info)}`;
   }
+  if (!summary.readEnough) {
+    return `For most of this task your eyes were read too seldom for any button to be pressed, so this run cannot be judged. ${adviceFor(info)}`;
+  }
   if (summary.passes === null) return 'This task has no pass mark.';
   if (info.light !== 'good') return 'The pass mark is for good light, so this run is reported beside it.';
   const mark = plan.kind === 'press' ? 'at least 9 of 10 correct' : 'no more than 1 accidental press';

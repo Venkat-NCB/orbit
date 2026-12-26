@@ -423,6 +423,12 @@ describe('synthetic: the replay command', () => {
     expect(stdout).not.toContain('Cut short');
   });
 
+  it('synthetic: says that a run was read too seldom to judge', () => {
+    const { rec } = live('press', mixed);
+    const slow = { ...rec, readings: rec.readings.filter((_, i) => i % 5 === 0) };
+    expect(run({ tasks: [slow], failedMeasurements: [] }).stdout).toContain('1 read too seldom to judge');
+  });
+
   it('synthetic: gives tasks and failed measurements apart, and never counts an interrupted run as unseen', () => {
     const cut = live('press', (_, named) => named, START + 1000).rec;
     const { stdout, status } = run({ tasks: [cut], failedMeasurements: [failed] });

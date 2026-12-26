@@ -16,8 +16,10 @@ const out = (state: State, over: Partial<EngineOutput> = {}): EngineOutput => ({
   ...over,
 });
 
-const line = (o: EngineOutput, over: { lastFollowed?: string | null; faces?: number } = {}) =>
-  engineLine(o, { lastFollowed: null, faces: 1, ...over });
+const FAST = { picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30 };
+
+const line = (o: EngineOutput, over: { lastFollowed?: string | null; faces?: number; rates?: typeof FAST } = {}) =>
+  engineLine(o, { lastFollowed: null, faces: 1, rates: FAST, ...over });
 
 describe('what the engine says, in the words of the spec', () => {
   test('listening', () => {
@@ -37,10 +39,22 @@ describe('what the engine says, in the words of the spec', () => {
     expect(line(out('close-call', { leader: 'Lights', scores }))).toBe('Lights or Notes? Too close to call.');
   });
 
-  test('a weak signal, a moving head and a lost face', () => {
-    expect(line(out('weak-signal'))).toBe('I can’t see your eyes clearly. More light on your face may help.');
+  test('a moving head and a lost face', () => {
     expect(line(out('head-moving'))).toBe('Your head is moving. Try keeping it still.');
     expect(line(out('face-lost'))).toBe('I can’t see your face. Paused.');
+  });
+
+  test('a weak signal is put down to its cause, and never to the light when the computer is slow', () => {
+    const weak = (over: Partial<typeof FAST>) => line(out('weak-signal'), { rates: { ...FAST, ...over } });
+    expect(weak({ picturesPerSecond: 7, answersPerSecond: 7, readingsPerSecond: 7 })).toBe(
+      'I can’t see your eyes clearly. More light on your face may help.',
+    );
+    expect(weak({ answersPerSecond: 7, readingsPerSecond: 7 })).toBe(
+      'I can’t read your eyes often enough. This computer is busy. Closing other programs and plugging the laptop in may help.',
+    );
+    for (const over of [{ readingsPerSecond: 7 }, {}]) {
+      expect(weak(over)).toBe('I can’t see your eyes clearly. More light, and keeping your whole face in view, may help.');
+    }
   });
 
   test('a lost match names the dot last followed, not the present leader', () => {

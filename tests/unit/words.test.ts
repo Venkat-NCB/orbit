@@ -56,12 +56,12 @@ describe('why a measurement failed', () => {
 
 describe('what a run is said to have shown', () => {
   const row = (outcome: TrialRow['outcome']): TrialRow => ({ prompt: 1, named: null, pressed: null, outcome, timeMs: null });
-  const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string; eyesSeen?: number; picturesPerSecond?: number; answersPerSecond?: number } = {}) => {
+  const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string; eyesSeen?: number; readEnough?: boolean; picturesPerSecond?: number; answersPerSecond?: number } = {}) => {
     const plan = planTask(kind, 4, 1);
     const rows = outcomes.map(row);
     const interrupted = outcomes.includes('interrupted') ? 'hidden' : null;
     const info = { source: 'eyes', light: 'good', eyesSeen: 1, faceLostPrompts: [], picturesPerSecond: 30, answersPerSecond: 30, readingsPerSecond: 30, ...over };
-    return { plan, rows, summary: summarise(rows, plan, info.eyesSeen), interrupted, info } as unknown as Run;
+    return { plan, rows, summary: summarise(rows, plan, { share: info.eyesSeen, readEnough: over.readEnough ?? true }), interrupted, info } as unknown as Run;
   };
   const nine = [...Array<'correct'>(9).fill('correct'), 'missed'] as const;
 
@@ -97,6 +97,18 @@ describe('what a run is said to have shown', () => {
     expect(advice({ answersPerSecond: 12 })).toMatch(/it takes 80%\. This computer is busy\. Closing other programs/);
     expect(advice({ answersPerSecond: 12 })).not.toMatch(/light/);
     expect(advice({ picturesPerSecond: 12, answersPerSecond: 12 })).toMatch(/it takes 80%\. More light on your face may help\.$/);
+  });
+
+  test('a run read too seldom for any press says why, and gives no verdict', () => {
+    for (const kind of ['press', 'read', 'look'] as const) {
+      const text = markText(run(kind, [], { readEnough: false, answersPerSecond: 6 }));
+      expect(text).toBe(
+        'For most of this task your eyes were read too seldom for any button to be pressed, so this run cannot be judged. This computer is busy. Closing other programs and plugging the laptop in may help.',
+      );
+    }
+    expect(markText(run('press', [], { readEnough: false, picturesPerSecond: 6, answersPerSecond: 6 }))).toMatch(
+      /cannot be judged\. More light on your face may help\.$/,
+    );
   });
 
   test('poor light and synthetic runs are not held to the mark', () => {

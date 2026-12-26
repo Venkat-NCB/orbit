@@ -1,14 +1,17 @@
 import type { EngineOutput } from '../engine/types.ts';
+import { adviceFor, slowCause, type Known } from './rates.ts';
 
 export type InterruptReason = 'hidden' | 'camera-lost' | 'camera-off' | 'paused' | 'resized' | 'eye-reader' | 'left' | 'stood-still';
 
+const UNCLEAR = 'I can’t see your eyes clearly.';
+const TOO_SELDOM = 'I can’t read your eyes often enough.';
 const FACE_LOST = 'I can’t see your face. Paused.';
 
 /** In whole tens, rounded down, so that it never says full before the press. */
 const wholeTens = (level: number) => Math.floor(level * 10 + 1e-6) * 10;
 
 /** The line for one engine output, or null when the line should not change. */
-export function engineLine(out: EngineOutput, seen: { lastFollowed: string | null; faces: number }): string | null {
+export function engineLine(out: EngineOutput, seen: { lastFollowed: string | null; faces: number; rates: Known }): string | null {
   switch (out.state) {
     case 'following':
       return `Following ${out.leader}. Ring ${wholeTens(out.evidence[out.leader!])}% full.`;
@@ -17,7 +20,7 @@ export function engineLine(out: EngineOutput, seen: { lastFollowed: string | nul
       return `${first} or ${second}? Too close to call.`;
     }
     case 'weak-signal':
-      return 'I can’t see your eyes clearly. More light on your face may help.';
+      return `${slowCause(seen.rates) === 'computer' ? TOO_SELDOM : UNCLEAR} ${adviceFor(seen.rates)}`;
     case 'head-moving':
       return 'Your head is moving. Try keeping it still.';
     case 'lost-match':

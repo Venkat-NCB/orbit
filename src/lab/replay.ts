@@ -87,7 +87,7 @@ export function replay(
   const measurement = measure(rec.rest, rec.follow, rec.path, config.smoothing);
   const { task } = rec.info;
   if ('failed' in measurement) {
-    return { rows: [], cutShort: [], seen: { share: null, lostPrompts: [] }, measurement };
+    return { rows: [], cutShort: [], seen: { share: null, lostPrompts: [], readEnough: false }, measurement };
   }
 
   const readings = rec.readings.map((r) => reread(r, measurement.openLevel));
@@ -121,5 +121,6 @@ export function replay(
     if (press !== null) score.press(press, r.t);
   }
   applyEvents(Infinity);
-  return { ...score.end(), seen: eyesSeen(readings, rec.events, task === 'press'), measurement };
+  const seen = eyesSeen(readings, rec.events, task === 'press', config.windowShareOfLap);
+  return { ...score.end(), seen, measurement };
 }

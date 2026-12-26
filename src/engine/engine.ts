@@ -28,7 +28,8 @@ export function scaledForLap(config: EngineConfig, lapMs: number): EngineConfig 
   return { ...config, fillMs: config.fillMs * by, drainMs: config.drainMs * by };
 }
 
-const MIN_READINGS = 8;
+/** The least readings in the window that a dot is judged by. */
+export const MIN_READINGS = 8;
 const MIN_SPAN = 0.9;
 const RATE_OVER_MS = 2000;
 const GAP_MS = 500;

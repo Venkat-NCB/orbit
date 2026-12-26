@@ -5,7 +5,7 @@ export const ENOUGH_A_SECOND = 20;
 const ROLLING_MS = 2000;
 const TOO_SOON_MS = 1000;
 
-type Known = { [Name in keyof Rates]: number | null };
+export type Known = { [Name in keyof Rates]: number | null };
 type Cause = 'light' | 'computer' | 'unseen';
 
 const WHAT: Record<Cause, string> = {

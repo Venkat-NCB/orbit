@@ -1,4 +1,4 @@
-import { STARTING } from '../engine/engine.ts';
+import { MIN_READINGS, STARTING } from '../engine/engine.ts';
 import type { Reading } from '../engine/types.ts';
 import type { Recording } from './csv.ts';
 
@@ -10,12 +10,17 @@ export interface Seen {
   share: number | null;
   /** The prompts in which the face, or open eyes, were gone for a second or more. A task without prompts counts as 0. */
   lostPrompts: number[];
+  /**
+   * Whether the engine had enough readings in its window for at least half of the time in which it could have. Its ring
+   * drains as fast as it fills, so with less than that even a perfect follower could press next to nothing.
+   */
+  readEnough: boolean;
 }
 
 /** The stretches in which the dots moved, one for each prompt. */
 function liveStretches(events: Recording['events'], hasPrompts: boolean) {
-  const stretches: { prompt: number; from: number; to: number }[] = [];
-  let open: { prompt: number; from: number } | null = null;
+  const stretches: { prompt: number; from: number; to: number; lapMs: number }[] = [];
+  let open: { prompt: number; from: number; lapMs: number } | null = null;
   let count = 0;
   for (const event of events) {
     const ends = 'targets' in event || ('mark' in event && event.mark === 'interrupted');
@@ -24,14 +29,39 @@ function liveStretches(events: Recording['events'], hasPrompts: boolean) {
     open = null;
     if ('targets' in event && event.targets.length > 0) {
       count += 1;
-      open = { prompt: hasPrompts ? count : 0, from: event.targets[0].startTime };
+      const [{ startTime, lapMs }] = event.targets;
+      open = { prompt: hasPrompts ? count : 0, from: startTime, lapMs };
     }
   }
   return stretches;
 }
 
+/** The time in which the engine's window could be full, and the part of it in which it held enough readings. */
+function windowsFilled(readable: number[], stretches: ReturnType<typeof liveStretches>, windowShareOfLap: number) {
+  let could = 0;
+  let did = 0;
+  for (const { from, to, lapMs } of stretches) {
+    const windowMs = windowShareOfLap * lapMs;
+    const fullFrom = from + windowMs;
+    could += Math.max(0, to - fullFrom);
+    const times = readable.filter((t) => t >= from && t <= to);
+    let first = 0;
+    for (const [i, t] of times.entries()) {
+      while (t - times[first] > windowMs) first += 1;
+      if (i === 0 || i - first + 1 < MIN_READINGS) continue;
+      did += Math.max(0, t - Math.max(fullFrom, times[i - 1], t - SPEAKS_FOR_MS));
+    }
+  }
+  return { could, did };
+}
+
 /** How well the eyes were seen in a task, from its readings and events alone, so that a replay finds the same. */
-export function eyesSeen(readings: Reading[], events: Recording['events'], hasPrompts: boolean): Seen {
+export function eyesSeen(
+  readings: Reading[],
+  events: Recording['events'],
+  hasPrompts: boolean,
+  windowShareOfLap: number,
+): Seen {
   const stretches = liveStretches(events, hasPrompts);
   const lost = new Set<number>();
   let total = 0;
@@ -58,5 +88,7 @@ export function eyesSeen(readings: Reading[], events: Recording['events'], hasPr
     }
     before = r.t;
   }
-  return { share: total > 0 ? seen / total : null, lostPrompts: [...lost] };
+  const readable = readings.filter((r) => r.usable && !r.blink).map((r) => r.t);
+  const { could, did } = windowsFilled(readable, stretches, windowShareOfLap);
+  return { share: total > 0 ? seen / total : null, lostPrompts: [...lost], readEnough: did >= could / 2 };
 }

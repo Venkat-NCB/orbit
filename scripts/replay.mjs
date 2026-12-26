@@ -45,6 +45,7 @@ function score(recordings, over) {
   let cutShort = 0;
   let interrupted = 0;
   let unseen = 0;
+  let slow = 0;
   const failures = [];
   for (const rec of recordings) {
     const result = replay(rec, scaledForLap({ ...STARTING, ...over }, rec.info.lapMs));
@@ -54,16 +55,18 @@ function score(recordings, over) {
     }
     measured += 1;
     cutShort += result.cutShort.length;
-    const summary = summarise(result.rows, { kind: rec.info.task, dots: rec.info.dots }, result.seen.share);
+    const summary = summarise(result.rows, { kind: rec.info.task, dots: rec.info.dots }, result.seen);
     for (const key of Object.keys(sum)) sum[key] += summary[key];
     if (summary.interrupted) interrupted += 1;
     else if (!summary.seenEnough) unseen += 1;
+    else if (!summary.readEnough) slow += 1;
   }
   const unmeasured = `${failures.length} not measured: ${[...new Set(failures)].join(', ')}`;
   if (measured === 0) return { counts: unmeasured, cutShort: '' };
   const notes = [
     interrupted && `${interrupted} interrupted`,
     unseen && `${unseen} with the eyes seen too little to judge`,
+    slow && `${slow} read too seldom to judge`,
     failures.length && unmeasured,
   ].filter(Boolean);
   const counts = Object.values(sum).join(' / ') + (notes.length ? ` (${notes.join(', ')})` : '');

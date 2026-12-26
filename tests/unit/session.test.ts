@@ -5,6 +5,7 @@ import { measure } from '../../src/engine/measure.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
 import { replay } from '../../src/lab/replay.ts';
 import { createSession, type Session, type SessionDeps } from '../../src/page/session.ts';
+import { markText } from '../../src/page/words.ts';
 import type { ModelStatus } from '../../src/sources/eyeModel.ts';
 import type { CameraProblem } from '../../src/sources/camera.ts';
 import type { FacePoints } from '../../src/sources/eyeSignal.ts';
@@ -858,7 +859,7 @@ describe('how long the eyes were seen', () => {
     const [run] = at(s.session).runs;
     const { tasks: [recording] } = parseRaw(s.session.exportRaw());
     const again = replay(recording, recording.info.config);
-    expect(again.seen).toEqual({ share: run.info.eyesSeen, lostPrompts: run.info.faceLostPrompts });
+    expect(again.seen).toEqual({ share: run.info.eyesSeen, lostPrompts: run.info.faceLostPrompts, readEnough: run.summary.readEnough });
     return run;
   }
 
@@ -918,6 +919,27 @@ describe('how long the eyes were seen', () => {
     await s.pass(70_000, done(s));
     // After each gap, one reading speaks for a quarter of a second.
     expect(seenIn(s).info.eyesSeen).toBeCloseTo(0.62, 1);
+  });
+
+  test('a computer too slow for any press is named, and the run is not held to the mark, live or replayed', async () => {
+    const s = setUp();
+    await measured(s);
+    // The camera keeps its pace, and the model answers every fifth picture: about 6 a second.
+    let pictures = 0;
+    const follow = obedient(s);
+    s.eyes.look = (t) => (pictures++ % 5 ? null : follow(t));
+    const said = new Set<string>();
+    s.session.live.subscribe(() => said.add(s.session.live.get().status));
+    s.session.startTask();
+    await s.pass(130_000, done(s));
+    const run = seenIn(s);
+    expect(run.info.eyesSeen).toBeGreaterThan(0.95);
+    expect(run.summary).toMatchObject({ correct: 0, missed: 10, readEnough: false, passes: null });
+    expect([...said].filter((line) => /light/.test(line))).toEqual([]);
+    expect([...said]).toContain(
+      'I can’t read your eyes often enough. This computer is busy. Closing other programs and plugging the laptop in may help.',
+    );
+    expect(markText(run)).toMatch(/cannot be judged\. This computer is busy/);
   });
 
   test('shut eyes are not seen', async () => {

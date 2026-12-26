@@ -1,4 +1,5 @@
 import { seeded } from '../random.ts';
+import type { Seen } from './seen.ts';
 
 export type TaskKind = 'press' | 'read' | 'look' | 'head';
 
@@ -120,16 +121,17 @@ export function createTaskRun(plan: TaskPlan, startedAt: number, stillMs = STILL
 /** The least share of a task's live time in which the eyes must have been seen before the run can be judged. */
 export const SEEN_ENOUGH = 0.8;
 
-/** `seenShare` is null when no dot ever moved. */
-export function summarise(rows: TrialRow[], plan: TaskPlan, seenShare: number | null) {
+/** `seen` is null while the task is still running. */
+export function summarise(rows: TrialRow[], plan: Pick<TaskPlan, 'kind' | 'dots'>, seen: Pick<Seen, 'share' | 'readEnough'> | null) {
   const count = (outcome: TrialRow['outcome']) => rows.filter((row) => row.outcome === outcome).length;
   const correct = count('correct');
   const accidental = count('accidental');
   const interrupted = count('interrupted') > 0;
-  const seenEnough = seenShare !== null && seenShare >= SEEN_ENOUGH;
+  const seenEnough = (seen?.share ?? 0) >= SEEN_ENOUGH;
+  const readEnough = seen?.readEnough ?? false;
   let passes: boolean | null = null;
   if (!interrupted && plan.kind === 'press' && plan.dots === 4 && rows.length === PROMPTS) passes = correct >= 9;
   if (!interrupted && plan.kind === 'read') passes = accidental <= 1;
-  if (!seenEnough) passes = null;
-  return { correct, wrong: count('wrong'), missed: count('missed'), accidental, interrupted, seenEnough, passes };
+  if (!seenEnough || !readEnough) passes = null;
+  return { correct, wrong: count('wrong'), missed: count('missed'), accidental, interrupted, seenEnough, readEnough, passes };
 }
