@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light dark;
+  --paper: #f6f4ee;
+  --ink: #1b1c1f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #121416;
+    --ink: #eceae4;
+  }
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: system-ui, sans-serif;
+}
