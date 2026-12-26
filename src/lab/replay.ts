@@ -2,7 +2,7 @@ import { createEngine } from '../engine/engine.ts';
 import { BLINK_OPENNESS, measure, type MeasureFailure } from '../engine/measure.ts';
 import type { EngineConfig, Measurement, Reading, Target } from '../engine/types.ts';
 import type { Recording } from './csv.ts';
-import { ANSWER_MS, IDLE_MS, PROMPTS, type TrialRow } from './trials.ts';
+import { ANSWER_MS, IDLE_MS, type TrialRow } from './trials.ts';
 
 /** A number the file could not hold makes its reading unusable. */
 function reread(r: Reading, openLevel: number): Reading {
@@ -12,59 +12,69 @@ function reread(r: Reading, openLevel: number): Reading {
 
 function scorer(task: Recording['info']['task']) {
   const rows: TrialRow[] = [];
+  const cutShort: number[] = [];
   let targets: Target[] = [];
   let count = 0;
-  /** The prompt still waiting for its press. */
-  let open: { named: string; at: number } | undefined;
   let named: string | null = null;
+  /** Set while a prompt waits for its press: when it was named. */
+  let openSince: number | undefined;
   let idleFrom: number | undefined;
+  let readTo = -Infinity;
 
   /** The press task's targets start moving after the prompt's still period. */
-  const moving = () => (open && targets[0] && targets[0].startTime > open.at ? targets[0].startTime : undefined);
+  const moving = () =>
+    openSince !== undefined && targets[0] && targets[0].startTime > openSince ? targets[0].startTime : undefined;
 
   function decide(outcome: TrialRow['outcome'], pressed: string | null, timeMs: number | null) {
-    rows.push({ prompt: count, named: open ? open.named : named, pressed, outcome, timeMs });
-    open = undefined;
+    rows.push({ prompt: count, named, pressed, outcome, timeMs });
+    openSince = undefined;
   }
 
-  const miss = () => open && decide('missed', null, null);
+  /** A prompt with no press is missed only if the recording covers its whole answer time. */
+  function close(at: number) {
+    if (openSince === undefined) return;
+    const liveFrom = moving();
+    if (liveFrom !== undefined && at - liveFrom >= ANSWER_MS) return decide('missed', null, null);
+    cutShort.push(count);
+    openSince = undefined;
+  }
 
   return {
     targets(next: Target[], t: number) {
       const liveFrom = moving();
-      if (liveFrom !== undefined && t >= liveFrom) miss();
+      if (liveFrom !== undefined && t >= liveFrom) close(t);
       targets = next;
       idleFrom ??= next[0]?.startTime;
     },
-    named(label: string | null) {
-      if (task !== 'press') named = label;
+    named(label: string | null, t: number) {
+      if (task === 'press') {
+        if (label === null) return;
+        close(readTo);
+        count += 1;
+        openSince = t;
+      }
+      named = label;
     },
-    prompt(label: string, t: number) {
-      miss();
-      count += 1;
-      open = { named: label, at: t };
+    reading(t: number) {
+      readTo = t;
     },
     press(id: string, t: number) {
       if (task === 'press') {
         const from = moving();
         if (from === undefined || t < from || t - from > ANSWER_MS) return;
-        decide(id === open!.named ? 'correct' : 'wrong', id, t - from);
+        decide(id === named ? 'correct' : 'wrong', id, t - from);
       } else {
         if (idleFrom === undefined || t < idleFrom || t - idleFrom > IDLE_MS[task]) return;
         decide('accidental', id, t - idleFrom);
       }
     },
+    // On the prompt the live run was on, even if the replay has already answered it.
     interrupt() {
-      // The replay may have decided a prompt live did not: the interruption then goes on the next one.
-      if (task === 'press' && !open) {
-        if (count === PROMPTS) return;
-        count += 1;
-      }
       decide('interrupted', null, null);
     },
-    end: (): TrialRow[] => {
-      miss();
-      return rows;
+    end() {
+      close(readTo);
+      return { rows, cutShort };
     },
   };
 }
@@ -72,9 +82,9 @@ function scorer(task: Recording['info']['task']) {
 export function replay(
   rec: Recording,
   config: EngineConfig,
-): { rows: TrialRow[]; measurement: Measurement | { failed: MeasureFailure } } {
+): { rows: TrialRow[]; cutShort: number[]; measurement: Measurement | { failed: MeasureFailure } } {
   const measurement = measure(rec.rest, rec.follow, rec.path, config.smoothing);
-  if ('failed' in measurement) return { rows: [], measurement };
+  if ('failed' in measurement) return { rows: [], cutShort: [], measurement };
 
   const { task } = rec.info;
   const engine = createEngine(config, measurement);
@@ -92,17 +102,17 @@ export function replay(
       } else if ('mark' in event) {
         score.interrupt();
         interrupted = true;
-      } else if (task === 'press' && event.named !== null) score.prompt(event.named, event.t);
-      else score.named(event.named);
+      } else score.named(event.named, event.t);
     }
   }
 
   for (const r of rec.readings) {
     applyEvents(r.t);
     if (interrupted) break;
+    score.reading(r.t);
     const { press } = engine.read(reread(r, measurement.openLevel));
     if (press !== null) score.press(press, r.t);
   }
   applyEvents(Infinity);
-  return { rows: score.end(), measurement };
+  return { ...score.end(), measurement };
 }

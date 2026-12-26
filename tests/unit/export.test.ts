@@ -88,6 +88,14 @@ const mixed = (prompt: number, named: string | null) =>
   prompt === 3 ? LABELS.find((l) => l !== named)! : prompt === 5 ? null : named;
 
 const outcomes = (rows: TrialRow[]) => rows.map((row) => row.outcome);
+const prompts = (rows: TrialRow[]) => rows.map((row) => row.prompt);
+const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/** No prompt is counted as pressed, and each is either missed or cut short. */
+function expectUnpressed({ rows, cutShort }: ReturnType<typeof replay>) {
+  expect(outcomes(rows).filter((outcome) => outcome !== 'missed')).toEqual([]);
+  expect([...prompts(rows), ...cutShort].sort((a, b) => a - b)).toEqual(ALL);
+}
 
 /** Enough of RFC 4180 to read the export back. */
 function parseCsv(text: string): string[][] {
@@ -232,23 +240,47 @@ describe('synthetic replay', () => {
     const result = replay(back, STARTING);
     expect(result.rows).toEqual(press.rows);
     expect(result.measurement).toEqual(info.measurement);
+    expect(result.cutShort).toEqual([]);
   });
 
-  it('synthetic: a score no dot can reach misses every prompt', () => {
-    const { rows } = replay(press.rec, { ...STARTING, scoreNeeded: 1.1 });
+  it('synthetic: a score no dot can reach leaves every prompt missed or cut short', () => {
+    const result = replay(press.rec, { ...STARTING, scoreNeeded: 1.1 });
+    expectUnpressed(result);
+    // Prompt 5 was not followed, so it ran its full time; the others ended at the live press.
+    expect(prompts(result.rows)).toEqual([5]);
+    expect(result.rows[0].named).toBe(press.rows[4].named);
+  });
+
+  it('synthetic: prompts that all ran their full time are all missed', () => {
+    const { rec } = live('press', () => null);
+    const { rows, cutShort } = replay(rec, { ...STARTING, scoreNeeded: 1.1 });
     expect(outcomes(rows)).toEqual(Array(10).fill('missed'));
-    expect(rows.map((r) => r.named)).toEqual(press.rows.map((r) => r.named));
+    expect(cutShort).toEqual([]);
   });
 
-  it('synthetic: a prompt whose replayed press would come after the live one is missed', () => {
-    const { rows } = replay(press.rec, { ...STARTING, fillMs: 1500 });
-    expect(rows).toHaveLength(10);
-    expect(rows[0]).toMatchObject({ prompt: 1, outcome: 'missed' });
+  it('synthetic: a prompt whose replayed press would come after the live one is cut short, not missed', () => {
+    const { rows, cutShort } = replay(press.rec, { ...STARTING, fillMs: 1500 });
+    expect(cutShort).toContain(1);
+    expect(prompts(rows)).not.toContain(1);
   });
 
   it('synthetic: blinks are worked out again from openness', () => {
     const readings = press.rec.readings.map((r, i) => (i % 3 === 0 ? { ...r, openness: 0.05 } : r));
-    expect(outcomes(replay({ ...press.rec, readings }, STARTING).rows)).toEqual(Array(10).fill('missed'));
+    expectUnpressed(replay({ ...press.rec, readings }, STARTING));
+  });
+
+  it('synthetic: a prompt closed after its full time is missed even if the last reading came just before', () => {
+    const targets = targetsFrom(START + 2000);
+    const end = targets[0].startTime + 10001;
+    const readings = [reading(targets[0], end - FRAME, 0)];
+    const events: Recording['events'] = [
+      { t: START, targets },
+      { t: START, named: LABELS[0] },
+      { t: end, targets: targetsFrom(end + 2000) },
+    ];
+    const { rows, cutShort } = replay({ ...press.rec, readings, events }, STARTING);
+    expect(outcomes(rows)).toEqual(['missed']);
+    expect(cutShort).toEqual([]);
   });
 
   it('synthetic: a press more than 10 seconds into a prompt does not count', () => {
@@ -276,7 +308,7 @@ describe('synthetic replay', () => {
     expect(replay(rec, STARTING).rows).toEqual(rows);
   });
 
-  it('synthetic: an interruption after an earlier replayed press is recorded against the next prompt', () => {
+  it('synthetic: an interruption after an earlier replayed press is recorded against the same prompt', () => {
     const targets = targetsFrom(START + 2000);
     const readings = Array.from({ length: 180 }, (_, i) => reading(targets[0], START + (i + 1) * FRAME, 1));
     const events: Recording['events'] = [
@@ -287,12 +319,12 @@ describe('synthetic replay', () => {
     const { rows } = replay({ ...press.rec, readings, events }, STARTING);
     expect(rows).toMatchObject([
       { prompt: 1, named: LABELS[0], outcome: 'correct' },
-      { prompt: 2, named: null, outcome: 'interrupted' },
+      { prompt: 1, named: LABELS[0], outcome: 'interrupted' },
     ]);
   });
 
   it('synthetic: a recording that cannot be measured gives the reason and no rows', () => {
     const result = replay({ ...press.rec, rest: [] }, STARTING);
-    expect(result).toEqual({ rows: [], measurement: { failed: 'too-few-readings' } });
+    expect(result).toEqual({ rows: [], cutShort: [], measurement: { failed: 'too-few-readings' } });
   });
 });

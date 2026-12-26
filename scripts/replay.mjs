@@ -50,21 +50,24 @@ function scale(rec, over) {
 function score(recordings, over) {
   const sum = { correct: 0, wrong: 0, missed: 0, accidental: 0 };
   let measured = 0;
+  let cutShort = 0;
   let interrupted = 0;
   for (const rec of recordings) {
     const result = replay(rec, scale(rec, over));
     if ('failed' in result.measurement) continue;
     measured += 1;
+    cutShort += result.cutShort.length;
     const summary = summarise(result.rows, { kind: rec.info.task, dots: rec.info.dots });
     for (const key of Object.keys(sum)) sum[key] += summary[key];
     if (summary.interrupted) interrupted += 1;
   }
-  if (measured === 0) return 'not measured';
+  if (measured === 0) return { counts: 'not measured', cutShort: '' };
   const notes = [
     interrupted && `${interrupted} interrupted`,
     measured < recordings.length && `${recordings.length - measured} not measured`,
   ].filter(Boolean);
-  return Object.values(sum).join(' / ') + (notes.length ? ` (${notes.join(', ')})` : '');
+  const counts = Object.values(sum).join(' / ') + (notes.length ? ` (${notes.join(', ')})` : '');
+  return { counts, cutShort: String(cutShort) };
 }
 
 function table(rows) {
@@ -72,14 +75,23 @@ function table(rows) {
   return rows.map((row) => row.map((text, i) => text.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
 }
 
+/** Only press tasks have prompts, so only their columns can have any cut short. */
+function columns(name, recordings) {
+  const results = SETTINGS.map(([, over]) => score(recordings, over));
+  const counts = [name, ...results.map((result) => result.counts)];
+  if (recordings[0].info.task !== 'press') return [counts];
+  return [counts, ['cut short', ...results.map((result) => result.cutShort)]];
+}
+
 try {
   const groups = group(read(process.argv[2]));
+  const all = [
+    ['setting', ...SETTINGS.map(([name]) => name)],
+    ...[...groups].flatMap(([name, recordings]) => columns(name, recordings)),
+  ];
   console.log('Each cell: correct / wrong / missed / accidental.');
-  console.log('Limit: a prompt ends where the live run issued new dots, so a replayed press later than the live one counts as missed.');
-  console.log(table([
-    ['setting', ...groups.keys()],
-    ...SETTINGS.map(([name, over]) => [name, ...[...groups.values()].map((recordings) => score(recordings, over))]),
-  ]));
+  console.log('Cut short: these prompts ended when the live press came, so a slower setting has to be tried live.');
+  console.log(table(all[0].map((_, row) => all.map((column) => column[row]))));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
