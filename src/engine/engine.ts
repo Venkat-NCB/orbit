@@ -40,32 +40,34 @@ interface Fit {
   /** Eye travel per unit of dot travel. */
   slope: { x: number; y: number };
   eyeVar: { x: number; y: number };
+  readings: Reading[];
   /** How far the eye spread in step with the dot. */
   explained: { x: number; y: number };
 }
 
-function fitDot(target: Target, window: Reading[], delayMs: number): Fit {
-  const dot = window.map((r) => unitPosition(target, r.t - delayMs));
-  const x = axisFit(window.map((r) => r.x), dot.map((p) => p.x));
-  const y = axisFit(window.map((r) => r.y), dot.map((p) => p.y));
+function fitDot(target: Target, readings: Reading[], delayMs: number): Fit {
+  const dot = readings.map((r) => unitPosition(target, r.t - delayMs));
+  const x = axisFit(readings.map((r) => r.x), dot.map((p) => p.x));
+  const y = axisFit(readings.map((r) => r.y), dot.map((p) => p.y));
   return {
     score: Math.min(x.r, y.r),
     slope: { x: x.slope, y: y.slope },
     eyeVar: { x: x.eyeVar, y: y.eyeVar },
+    readings,
     explained: { x: Math.abs(x.r) * Math.sqrt(x.eyeVar), y: Math.abs(y.r) * Math.sqrt(y.eyeVar) },
   };
 }
 
-function gateOpen(gate: EngineConfig['gate'], fit: Fit, window: Reading[], m: Measurement): boolean {
+function gateOpen(gate: EngineConfig['gate'], fit: Fit, m: Measurement): boolean {
   if (gate === 'off') return true;
-  const { slope, eyeVar, explained } = fit;
+  const { slope, eyeVar, explained, readings } = fit;
   if (gate === 'resting') {
     const x = Math.abs(slope.x);
     const y = Math.abs(slope.y);
     return explained.x >= m.restNoise.x && explained.y >= m.restNoise.y
       && Math.max(x, y) <= MAX_SLOPE_RATIO * Math.min(x, y);
   }
-  const faceSize = window.reduce((sum, r) => sum + r.faceSize, 0) / window.length;
+  const faceSize = readings.reduce((sum, r) => sum + r.faceSize, 0) / readings.length;
   const inRange = (axis: 'x' | 'y') => {
     const share = slope[axis] / (m.travel[axis] * (faceSize / m.faceSize));
     return share >= TRAVEL_RANGE[0] && share <= TRAVEL_RANGE[1];
@@ -100,7 +102,7 @@ export function createEngine(config: EngineConfig, m: Measurement) {
   let face: Reading | undefined;
   let blinkAt = -Infinity;
   /** Set from the first reading without open eyes until one is accepted again. */
-  let unseen: { since: number; state: 'blink' | 'face-lost' } | undefined;
+  let unseen: { since: number; state: 'blink' | 'face-lost'; ended: boolean } | undefined;
 
   const evidence = new Map<string, { level: number; filledAt: number }>();
   let attempt: { id: string; peak: number } | undefined;
@@ -130,9 +132,9 @@ export function createEngine(config: EngineConfig, m: Measurement) {
     return times.length > 1 ? ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]) : 0;
   }
 
-  function enoughReadings(): boolean {
+  function enough(readings: Reading[]): boolean {
     const needed = Math.max(MIN_READINGS, (readingsPerSecond() * windowMs) / 1000 / 2);
-    return window.length >= needed && window[window.length - 1].t - window[0].t >= MIN_SPAN * windowMs;
+    return readings.length >= needed && readings[readings.length - 1].t - readings[0].t >= MIN_SPAN * windowMs;
   }
 
   function output(t: number, state: State, over: Partial<EngineOutput> = {}): EngineOutput {
@@ -153,12 +155,11 @@ export function createEngine(config: EngineConfig, m: Measurement) {
   }
 
   /** The best dot, its lead, and whether it passes everything but the lead. */
-  function compare(t: number) {
+  function compare() {
     const fits = new Map<string, Fit>();
-    if (enoughReadings()) {
-      for (const target of targets) {
-        if (t >= target.startTime) fits.set(target.id, fitDot(target, window, m.delayMs));
-      }
+    for (const target of targets) {
+      const moving = window.filter((r) => r.t >= target.startTime);
+      if (enough(moving)) fits.set(target.id, fitDot(target, moving, m.delayMs));
     }
     const scores = Object.fromEntries(targets.map(({ id }) => [id, fits.get(id)?.score ?? null]));
     const [best, second] = [...fits].sort(([, a], [, b]) => b.score - a.score);
@@ -166,7 +167,7 @@ export function createEngine(config: EngineConfig, m: Measurement) {
     const [leader, fit] = best;
     // A dot without a score cannot be ruled out, so there is no lead over it.
     const lead = fits.size < targets.length ? 0 : fit.score - (second ? second[1].score : 0);
-    const matches = fit.score >= config.scoreNeeded && gateOpen(config.gate, fit, window, m);
+    const matches = fit.score >= config.scoreNeeded && gateOpen(config.gate, fit, m);
     return { scores, leader, lead, matches };
   }
 
@@ -204,13 +205,14 @@ export function createEngine(config: EngineConfig, m: Measurement) {
 
   function isWeak(t: number): boolean {
     windowFrom ??= t;
-    if (targets.length === 0 || enoughReadings() || t < windowFrom + windowMs) fewSince = undefined;
+    if (targets.length === 0 || enough(window) || t < windowFrom + windowMs) fewSince = undefined;
     else fewSince ??= t;
     return fewSince !== undefined && t - fewSince > WEAK_MS;
   }
 
   function readUnseen(r: Reading): EngineOutput {
-    unseen ??= { since: r.t, state: 'blink' };
+    unseen ??= { since: r.t, state: 'blink', ended: false };
+    unseen.ended = false;
     if (r.blink) {
       blinkAt = r.t;
       window = window.filter((p) => r.t - p.t > config.blinkMarginMs);
@@ -222,10 +224,17 @@ export function createEngine(config: EngineConfig, m: Measurement) {
     return output(r.t, unseen.state);
   }
 
+  /** Readings may have stopped while the eyes were shut, so the first open one shows how long they were unseen. */
+  function endUnseen(t: number, frameMs: number) {
+    if (!unseen || unseen.ended) return;
+    unseen.ended = true;
+    if (t - unseen.since > config.blinkHoldMs + frameMs) clearAll();
+  }
+
   function readEyes(r: Reading, dt: number): EngineOutput {
     unseen = undefined;
     window = [...window.filter((p) => r.t - p.t <= windowMs), smooth(r)];
-    const { scores, leader, lead, matches } = compare(r.t);
+    const { scores, leader, lead, matches } = compare();
     updateLock(scores, dt);
 
     const clear = matches && lead >= config.lead;
@@ -266,6 +275,7 @@ export function createEngine(config: EngineConfig, m: Measurement) {
         clearEvidence();
         times = [];
       }
+      const frameMs = Math.min(1000 / readingsPerSecond(), MAX_STEP_MS);
       times = [...times.filter((t) => r.t - t <= RATE_OVER_MS), r.t];
 
       if (r.usable) {
@@ -273,6 +283,7 @@ export function createEngine(config: EngineConfig, m: Measurement) {
         face = r;
       }
       if (!r.usable || r.blink) return readUnseen(r);
+      endUnseen(r.t, frameMs);
       if (r.t - blinkAt <= config.blinkMarginMs) return output(r.t, unseen?.state ?? 'blink');
       return readEyes(r, Math.min(sinceLast, MAX_STEP_MS));
     },

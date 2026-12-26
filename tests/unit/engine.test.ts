@@ -76,6 +76,20 @@ describe('synthetic following', () => {
     expect(time).toBeLessThanOrEqual(2800);
   });
 
+  it('synthetic: after a settle time on the still dot, a press still takes a full window and the fill time', () => {
+    const times = timesToPress(4, STARTING, 30, -1500);
+    expect(Math.min(...times)).toBeGreaterThanOrEqual(1700);
+    expect(median(times)).toBeGreaterThanOrEqual(1700);
+    expect(median(times)).toBeLessThanOrEqual(2300);
+  });
+
+  it('synthetic: a dot has no score until its window has filled since it began to move', () => {
+    const outputs = run(dots(4), following(dots(4)[0], { from: -1500 }));
+    const scored = outputs.find((o) => o.scores.dot0 !== null)!;
+    expect(scored.t).toBeGreaterThanOrEqual(900);
+    expect(outputs.some((o) => o.state === 'weak-signal')).toBe(false);
+  });
+
   it('synthetic: still presses the right dot at 15 readings a second', () => {
     timesToPress(4, STARTING, 15);
   });
@@ -137,6 +151,27 @@ describe('synthetic following', () => {
     }
   });
 
+  it('synthetic: eye movement three times the measured travel does not press', () => {
+    for (const seed of SEEDS) {
+      const targets = dots(4);
+      const readings = following(targets[seed % 4], { seed, travel: 3 });
+      expect(pressed(run(targets, readings, STARTING, measured(seed))), `seed ${seed}`).toEqual([]);
+    }
+  });
+
+  it('synthetic: a signal under three times the resting noise does not press, even with fitting slopes', () => {
+    const targets = dots(4);
+    const m = measured(1);
+    // Following spreads the eye signal by at most 1 in total, so 0.4 on each axis asks for 1.7.
+    const noisy: Measurement = { ...m, restNoise: { ...m.restNoise, x: 0.4, y: 0.4 } };
+    for (const seed of SEEDS) {
+      const path = targets[seed % 4];
+      const readings = following(path, { seed });
+      expect(pressed(run(targets, readings, STARTING, m))[0]).toBe(path.id);
+      expect(pressed(run(targets, readings, STARTING, noisy))).toEqual([]);
+    }
+  });
+
   it('synthetic: a lead of 2.5 stops six dots from ever pressing', () => {
     for (const seed of SEEDS) {
       const readings = following(dots(6)[seed % 6], { seed });
@@ -181,6 +216,12 @@ describe('synthetic idle eyes', () => {
   it.each(patterns)('synthetic: no press in 120 s of %s', (_name, signal) => {
     for (const seed of SEEDS) {
       expect(pressed(run(dots(4), signal(seed), STARTING, measured(seed))), `seed ${seed}`).toEqual([]);
+    }
+  }, 60000);
+
+  it.each(patterns)('synthetic: no press in 120 s of %s with 6 dots and half-lap windows', (_name, signal) => {
+    for (const seed of SEEDS.slice(0, 5)) {
+      expect(pressed(run(dots(6), signal(seed), HALF_LAP, measured(seed, HALF_LAP))), `seed ${seed}`).toEqual([]);
     }
   }, 60000);
 });
@@ -266,6 +307,26 @@ describe('synthetic blinks and lost faces', () => {
     expect(gap(510).scores[path.id]).toBeNull();
   });
 
+  it.each([['closed eyes', shut], ['a missing face', gone]])(
+    'synthetic: %s then a gap in readings clear the ring once they pass 500 ms together', (_name, how) => {
+      const firstOpen = (closedMs: number, gapMs: number) => {
+        const open = half + closedMs + gapMs;
+        const readings = change(following(path), between(half + 1, half + closedMs, how))
+          .filter((r) => r.t < half + closedMs || r.t >= open);
+        return run(targets, readings).filter((o) => o.t >= open);
+      };
+      const long = firstOpen(450, 450);
+      expect(long[0].evidence[path.id]).toBe(0);
+      expect(long[0].scores[path.id]).toBeNull();
+      expect(firstOpen(300, 100)[0].evidence[path.id]).toBeGreaterThan(0.4);
+    });
+
+  it('synthetic: closed eyes just under 500 ms keep the ring, margin included', () => {
+    const outputs = run(targets, change(following(path), between(half + 1, half + 490, shut)));
+    expect(at(outputs, half + 560)).toMatchObject({ state: 'blink', evidence: at(outputs, half).evidence });
+    expect(at(outputs, half + 640).evidence[path.id]).toBeGreaterThan(0.4);
+  });
+
   it('synthetic: pausing clears evidence and ignores readings', () => {
     const engine = createEngine(STARTING, measured(1));
     engine.setTargets(targets);
@@ -328,11 +389,13 @@ describe('synthetic engine rules', () => {
   });
 
   it('synthetic: says when the head is moving and nothing is clear', () => {
-    const states = (degrees: number) => run(targets, change(still(), (r) => ({
-      head: { ...r.head, yaw: (degrees / 2) * Math.sin((2 * Math.PI * r.t) / 2000) },
+    const states = (axis: 'yaw' | 'pitch', degrees: number) => run(targets, change(still(), (r) => ({
+      head: { ...r.head, [axis]: (degrees / 2) * Math.sin((2 * Math.PI * r.t) / 2000) },
     }))).map((o) => o.state);
-    expect(states(12)).toContain('head-moving');
-    expect(states(6)).not.toContain('head-moving');
+    for (const axis of ['yaw', 'pitch'] as const) {
+      expect(states(axis, 12)).toContain('head-moving');
+      expect(states(axis, 6)).not.toContain('head-moving');
+    }
   });
 
   it('synthetic: the resting gate presses for following and stops a one-sided movement', () => {
