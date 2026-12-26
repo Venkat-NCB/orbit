@@ -65,7 +65,7 @@ export function MeasureStep() {
         measured && <p className="notice">The lap time or orbit size has changed, so your eyes need a new measurement.</p>
       )}
       <ol className="plan">
-        <li>Look at a still mark for 2 seconds.</li>
+        <li>Look straight at the still mark, and stay on it for about 4 seconds.</li>
         <li>A dot appears. Find it before it starts to move.</li>
         <li>Follow the dot with your eyes for 6 seconds. Keep your head still.</li>
       </ol>

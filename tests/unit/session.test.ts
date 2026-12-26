@@ -7,6 +7,7 @@ import { createSession, type Session, type SessionDeps } from '../../src/page/se
 import type { ModelStatus } from '../../src/sources/eyeModel.ts';
 import type { CameraProblem } from '../../src/sources/camera.ts';
 import type { FacePoints } from '../../src/sources/eyeSignal.ts';
+import { liveSignal } from '../../src/sources/synthetic.ts';
 
 const WINDOW = { width: 1366, height: 768 };
 const FRAME_MS = 33;
@@ -388,6 +389,59 @@ describe('a measurement that fails', () => {
     await s.pass(4000);
     s.hide(true);
     expect(at(s.session)).toMatchObject({ measuring: null, measureFailed: 'stopped', measured: null });
+  });
+});
+
+describe('eyes that arrive late', () => {
+  /** Made-up eyes that rest on the page's buttons until something else is wanted, and come to it `lateMs` later. */
+  function comeLate(s: Setup, lateMs: number) {
+    const signal = liveSignal({ delayMs: 120, noise: 0.05, seed: 5, lateMs });
+    s.eyes.look = (t) => {
+      const { measuring, task } = at(s.session);
+      const named = task?.targets.find(({ id }) => id === task.view.named);
+      const { x, y } = signal(t, measuring ? measuring.target : (named ?? 'away'));
+      return [face(0.05 * x, 0.05 * y)];
+    };
+  }
+
+  test('a second after each thing appears are measured as well as prompt ones, and press the right dots', async () => {
+    const ratios: number[] = [];
+    for (const lateMs of [0, 1000]) {
+      const s = setUp();
+      comeLate(s, lateMs);
+      await cameraReady(s);
+      s.session.startMeasure();
+      await s.pass(20_000, () => !at(s.session).measuring);
+      expect(at(s.session).measureFailed).toBeNull();
+      ratios.push(at(s.session).measured!.result.ratio);
+      s.session.startTask();
+      await s.pass(130_000, done(s));
+      expect(at(s.session).runs[0].summary).toMatchObject({ correct: 10, wrong: 0, missed: 0 });
+    }
+    expect(Math.abs(ratios[1] / ratios[0] - 1)).toBeLessThan(0.2);
+  });
+
+  test('neither the way to the mark nor the wait on the still dot is recorded', async () => {
+    const s = setUp();
+    await cameraReady(s);
+    const clicked = s.now();
+    s.session.startMeasure();
+    await s.pass(20_000, () => at(s.session).measuring?.phase === 'settle');
+    const settling = s.now();
+    await s.pass(20_000, () => !at(s.session).measuring);
+    // These eyes never moved, so the measurement fails: they follow now.
+    comeLate(s, 0);
+    s.session.startMeasure();
+    const again = s.now();
+    await s.pass(20_000, () => !at(s.session).measuring);
+    const { rest, follow, path } = at(s.session).measured!;
+    expect(rest[0].t - again).toBeGreaterThanOrEqual(1500);
+    expect(rest[0].t - again).toBeLessThan(1600);
+    expect(rest.at(-1)!.t - rest[0].t).toBeGreaterThan(1900);
+    expect(rest.at(-1)!.t - rest[0].t).toBeLessThanOrEqual(2000);
+    expect(settling - clicked).toBeGreaterThanOrEqual(3500);
+    expect(path.startTime - rest.at(-1)!.t).toBeGreaterThanOrEqual(1500);
+    expect(follow[0].t).toBeGreaterThanOrEqual(path.startTime);
   });
 });
 

@@ -11,7 +11,7 @@ import {
 import type { Camera, CameraProblem, openCamera } from '../sources/camera.ts';
 import type { EyeModel, ModelStatus, startEyeModel } from '../sources/eyeModel.ts';
 import { toReading } from '../sources/eyeSignal.ts';
-import { liveSignal } from '../sources/synthetic.ts';
+import { liveSignal, type Gaze } from '../sources/synthetic.ts';
 import { fits, frame, placeDots, RADIUS, SIZES, type Box, type DotCount, type Size } from './geometry.ts';
 import {
   closest, createStatusHold, engineLine, frameLine, GETTING_READY, interruptedLine, pressedLine,
@@ -113,8 +113,9 @@ export interface LiveState {
 
 export type ScoresShown = Pick<EngineOutput, 'state' | 'leader' | 'lead' | 'scores' | 'evidence' | 'readingsPerSecond'>;
 
-const FULL_LENGTH = { rest: 2000, settle: 1500, follow: 6000, still: STILL_MS, idle: null };
-const FAST = { rest: 1000, settle: 300, follow: 3500, still: 300, idle: 4000 };
+/** `lead` is the time the eyes have to reach the still mark before anything is recorded. */
+const FULL_LENGTH = { lead: 1500, rest: 2000, settle: 1500, follow: 6000, still: STILL_MS, idle: null };
+const FAST = { lead: 500, rest: 1000, settle: 300, follow: 3500, still: 300, idle: 4000 };
 
 const CHECK_MS = 250;
 const SYNTHETIC_MS = 33;
@@ -165,6 +166,7 @@ interface Job {
 
 interface Measuring {
   target: Target;
+  /** When the recording of the resting eyes begins. */
   from: number | null;
   rest: Reading[];
   follow: Reading[];
@@ -308,7 +310,7 @@ export function createSession(deps: SessionDeps) {
       state.set({ step: 'position' });
       const signal = liveSignal({ delayMs: 150, noise: 0.05, seed: deps.seed() });
       stopSynthetic ??= deps.every(SYNTHETIC_MS, () => {
-        if (!deps.hidden() && !state.get().paused) onReading(signal(deps.now(), followedPath()));
+        if (!deps.hidden() && !state.get().paused) onReading(signal(deps.now(), wantedGaze()));
       });
       return;
     }
@@ -357,8 +359,9 @@ export function createSession(deps: SessionDeps) {
     }
   }
 
-  /** The synthetic eyes follow the measured dot and the named dot, and otherwise rest. */
-  function followedPath(): Path | null {
+  /** The synthetic eyes follow the measured dot and the named dot, rest in a measurement or task, and are otherwise on the page. */
+  function wantedGaze(): Gaze {
+    if (!measuring && !job) return 'away';
     if (measuring) return state.get().measuring?.phase === 'still' ? null : measuring.target;
     if (job?.plan.kind !== 'press') return null;
     const { named } = state.get().task!.view;
@@ -409,11 +412,11 @@ export function createSession(deps: SessionDeps) {
   function readMeasure(m: Measuring, r: Reading) {
     const { phase } = state.get().measuring!;
     if (m.from === null) {
-      m.from = r.t;
-      m.target = { ...m.target, startTime: r.t + lengths.rest + lengths.settle };
+      m.from = r.t + lengths.lead;
+      m.target = { ...m.target, startTime: m.from + lengths.rest + lengths.settle };
     }
     if (r.t < m.from + lengths.rest) {
-      m.rest.push(r);
+      if (r.t >= m.from) m.rest.push(r);
     } else if (r.t < m.target.startTime) {
       if (phase === 'still') state.set({ measuring: { phase: 'settle', target: m.target } });
     } else if (r.t < m.target.startTime + lengths.follow) {
