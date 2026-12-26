@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { withFaceCamera, type CameraMode } from './support.ts';
+import { expect, type Page } from '@playwright/test';
+import { test, withFaceCamera, type CameraMode } from './support.ts';
 
 const HARNESS = 'tests/browser/harness.html';
 
@@ -203,8 +203,18 @@ test('stops when aborted after opening', async ({ page }) => {
   expect(seen).toEqual({ states: ['ended'], source: null, problems: [] });
 });
 
-test('reports ended once when the track ends from outside', async ({ page }) => {
+test('reports ended once when the track ends from outside', async ({ page, browserName }) => {
   await open(page);
+  const heard = await page.evaluate(() => {
+    const [track] = document.createElement('canvas').captureStream().getTracks();
+    let heard = false;
+    track.addEventListener('ended', () => (heard = true));
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+    return heard;
+  });
+  // Mozilla bug 1473457. The browser's own event, as when a camera is unplugged, is said to arrive, but no test shows it.
+  test.skip(browserName === 'firefox' && !heard, 'not run: this browser gives listeners no made-up "ended" event');
   const seen = await page.evaluate(async () => {
     const problems: string[] = [];
     const camera = (await window.orbit.openCamera(() => {}, (p) => problems.push(p)))!;

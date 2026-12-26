@@ -1,20 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { test, type BrowserContext, type Page } from '@playwright/test';
-import { START_FAILED } from '../../scripts/test-summary.mjs';
+import { test as base, type BrowserContext, type Page } from '@playwright/test';
+import { SAID, START_FAILED } from '../../scripts/test-summary.mjs';
 import { HARNESS_URL } from './harnessAddress.ts';
 import { FACE_CROP, FRAME } from './pictures.ts';
 
 export const PHOTO = readFileSync(fileURLToPath(new URL('./fixtures/astronaut.png', import.meta.url))).toString('base64');
 
-let eyeModelProblem: Promise<string | null> | undefined;
-
-/** Starts the eye model once, to see whether this engine on this machine can run it at all. */
-async function probeEyeModel(context: BrowserContext): Promise<string | null> {
-  const page = await context.newPage();
-  const errors: string[] = [];
+/** Collects what the eye model writes to the console. */
+async function listen(page: Page): Promise<Set<string>> {
+  const lines = new Set<string>();
   page.on('console', (m) => {
-    if (m.text().startsWith('Orbit eye model')) errors.push(m.text());
+    if (m.text().startsWith('Orbit eye model')) lines.add(m.text());
   });
   // Firefox shows an Error that is passed to the console as the word "Error" alone, so it is put into words first.
   await page.addInitScript(() => {
@@ -22,6 +19,57 @@ async function probeEyeModel(context: BrowserContext): Promise<string | null> {
     console.error = (...args: unknown[]) =>
       log(args.map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : String(a))).join(' '));
   });
+  return lines;
+}
+
+/** A test that did not pass leaves what the eye model said in the report, which the summary puts in the log. */
+export const test = base.extend<{ eyeModelSaid: void }>({
+  eyeModelSaid: [
+    async ({ page }, use, info) => {
+      const lines = await listen(page);
+      await use();
+      if (info.status === 'passed') return;
+      for (const description of lines) info.annotations.push({ type: SAID, description });
+    },
+    { auto: true },
+  ],
+});
+
+let webgl2: Promise<{ page: boolean; worker: boolean }> | undefined;
+
+/** Whether this browser gives WebGL 2 to a page and to a worker that hold none of Orbit's code. */
+export function webgl2Here(context: BrowserContext) {
+  return (webgl2 ??= (async () => {
+    const page = await context.newPage();
+    const has = "typeof OffscreenCanvas !== 'undefined' && !!new OffscreenCanvas(1, 1).getContext('webgl2')";
+    try {
+      await page.route('**/plain.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+      await page.route('**/plain.js', (route) =>
+        route.fulfill({ contentType: 'text/javascript', body: `postMessage(${has})` }),
+      );
+      await page.goto(new URL('plain.html', HARNESS_URL).href);
+      const inWorker = await page.evaluate(
+        () =>
+          new Promise<boolean>((resolve, reject) => {
+            const worker = new Worker('plain.js', { type: 'module' });
+            worker.onmessage = ({ data }) => (worker.terminate(), resolve(data));
+            worker.onerror = (event) => reject(new Error(`the plain worker broke: ${event.message}`));
+          }),
+      );
+      // After the worker has ended: one WebGL context can keep another from starting.
+      return { page: await page.evaluate<boolean>(has), worker: inWorker };
+    } finally {
+      await page.close();
+    }
+  })());
+}
+
+let eyeModelProblem: Promise<string | null> | undefined;
+
+/** Starts the eye model once, to see whether this engine on this machine can run it at all. */
+async function probeEyeModel(context: BrowserContext): Promise<string | null> {
+  const page = await context.newPage();
+  const errors = await listen(page);
   try {
     await page.goto(HARNESS_URL);
     const failure = await page.evaluate(async (photo) => {
@@ -44,7 +92,7 @@ async function probeEyeModel(context: BrowserContext): Promise<string | null> {
     // The two limits of a browser that Orbit knows of. Anything else may be Orbit's own fault.
     if (failure === 'no-webgl2') return 'not run: no WebGL 2';
     if (failure === 'no-simd') return 'not run: no WebAssembly SIMD';
-    return [START_FAILED, ...new Set(errors)].join('. ');
+    return [START_FAILED, ...errors].join('. ');
   } finally {
     await page.close();
   }
@@ -76,10 +124,22 @@ export async function needsEyeModel(context: BrowserContext, browserName: string
   test.skip(problem !== null, problem ?? '');
 }
 
+/**
+ * For a test that needs the eye model to run in its worker. A model that ends up on the page instead makes the test
+ * fail, unless a worker without any of Orbit's code gets no WebGL 2 here either.
+ */
+export async function needsModelInWorker(context: BrowserContext, browserName: string): Promise<void> {
+  await needsEyeModel(context, browserName);
+  if (browserName === 'chromium') return;
+  test.skip(!(await webgl2Here(context)).worker, 'not run: a plain worker gets no WebGL 2 in this browser');
+}
+
 export type CameraMode = 'face' | 'follower' | 'mirrored' | 'refused' | 'none' | 'busy' | 'silent' | 'late';
 
 declare global {
   interface Window {
+    /** Holds the object that the stand-in is set on. WebKit may otherwise throw it away, and the real camera answers. */
+    standInDevices: MediaDevices;
     /** Every stream the stand-in camera has given. */
     standInStreams: MediaStream[];
     /** Answers the permission question of the `late` camera. */
@@ -158,7 +218,8 @@ export async function withFaceCamera(page: Page, mode: CameraMode = 'face'): Pro
         return stream;
       }
 
-      navigator.mediaDevices.getUserMedia = () => {
+      window.standInDevices = navigator.mediaDevices;
+      window.standInDevices.getUserMedia = () => {
         if (mode === 'silent') return new Promise(() => {});
         if (mode === 'late') {
           const answer = new Promise<void>((resolve) => (window.standInAllow = resolve));

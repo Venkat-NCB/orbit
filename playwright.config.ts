@@ -8,9 +8,16 @@ const chromium = process.env.ORBIT_CHROMIUM;
 /** Serve dist/ as it is: the workflow publishes the very files these tests ran against. */
 const built = process.env.ORBIT_BUILT === '1';
 
+/** Firefox has no WebGL without a window (Mozilla bug 1375585). The workflow gives it one, on a screen that is not real. */
+const firefoxWindow = process.env.ORBIT_FIREFOX_WINDOW === '1';
+
 const engine = (name: 'chromium' | 'firefox' | 'webkit', device: string) => ({
   name,
-  use: { ...devices[device], ...(chromium && { launchOptions: { executablePath: chromium } }) },
+  use: {
+    ...devices[device],
+    ...(name === 'firefox' && firefoxWindow && { headless: false }),
+    ...(chromium && { launchOptions: { executablePath: chromium } }),
+  },
 });
 
 export default defineConfig({

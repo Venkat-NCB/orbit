@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
-import { needsEyeModel, passFeatureCheck, PHOTO, withFaceCamera } from './support.ts';
+import { expect, type Page } from '@playwright/test';
+import { WEBGL2 } from '../../scripts/test-summary.mjs';
+import { needsEyeModel, needsModelInWorker, passFeatureCheck, PHOTO, test, webgl2Here, withFaceCamera } from './support.ts';
 
 const HARNESS = 'tests/browser/harness.html';
 const WORKER_SCRIPT = /\/assets\/eyeWorker-[^/]*\.js$/;
@@ -17,8 +18,16 @@ async function open(page: Page) {
   return seen;
 }
 
+test('notes what WebGL 2 this browser has', async ({ context, browser, browserName }) => {
+  const has = await webgl2Here(context);
+  const word = (yes: boolean) => (yes ? 'yes' : 'no');
+  const description = `version ${browser.version()}: page ${word(has.page)}, plain worker ${word(has.worker)}`;
+  test.info().annotations.push({ type: WEBGL2, description });
+  if (browserName === 'chromium') expect(has).toEqual({ page: true, worker: true });
+});
+
 test('finds one face in the worker, and contacts nothing outside Orbit', async ({ page, baseURL, context, browserName }) => {
-  await needsEyeModel(context, browserName);
+  await needsModelInWorker(context, browserName);
   const seen = await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -46,7 +55,7 @@ test('finds one face in the worker, and contacts nothing outside Orbit', async (
 });
 
 test('the running worker refuses other addresses', async ({ page, context, browserName }) => {
-  await needsEyeModel(context, browserName);
+  await needsModelInWorker(context, browserName);
   await open(page);
   await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -142,7 +151,7 @@ for (const [what, next] of [
   ['stops answering', ''],
 ]) {
   test(`starts a fresh worker when the running one ${what}`, async ({ page, context, browserName }) => {
-    await needsEyeModel(context, browserName);
+    await needsModelInWorker(context, browserName);
     await firstWorker(page, { next });
     await open(page);
     const result = await page.evaluate(async (photo) => {
@@ -160,7 +169,7 @@ for (const [what, next] of [
 }
 
 test('starts a fresh worker when the running one breaks between frames', async ({ page, context, browserName }) => {
-  await needsEyeModel(context, browserName);
+  await needsModelInWorker(context, browserName);
   await firstWorker(page, {
     next: '',
     afterSelfTest: 'setTimeout(() => { throw new Error("stand-in failure"); }, 300);',
@@ -270,7 +279,7 @@ test('moves to the main page at once when the self-test takes too long', async (
 });
 
 test('moves to the main page once when told to, and answers null for the frame in hand', async ({ page, context, browserName }) => {
-  await needsEyeModel(context, browserName);
+  await needsModelInWorker(context, browserName);
   await open(page);
   const result = await page.evaluate(async (photo) => {
     const { watchModel, facePicture } = window.orbit;
@@ -316,7 +325,7 @@ test('reads one frame at a time and drops a repeated time stamp', async ({ page,
 
 for (const path of ['worker', 'main page'] as const) {
   test(`closes a picture that the model on the ${path} was given but could not read`, async ({ page, context, browserName }) => {
-    await needsEyeModel(context, browserName);
+    await (path === 'worker' ? needsModelInWorker : needsEyeModel)(context, browserName);
     await open(page);
     const result = await page.evaluate(async ({ photo, path }) => {
       const { watchModel, facePicture } = window.orbit;

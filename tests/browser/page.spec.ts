@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { layout, unitPosition } from '../../src/engine/dots.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
-import { needsEyeModel, withFaceCamera } from './support.ts';
+import { needsEyeModel, needsModelInWorker, test, withFaceCamera } from './support.ts';
 
 const LAPTOP = { width: 1366, height: 768 };
 test.use({ baseURL: 'http://localhost:4175/orbit/', viewport: LAPTOP });
@@ -65,6 +65,9 @@ async function saved(page: Page, name: string, source: 'synthetic' | 'eyes' = 's
   return readFileSync(await download.path(), 'utf8');
 }
 
+/** Leaves as a visitor does, so that the page may ask first. A question that is dismissed keeps the page open. */
+const leave = (page: Page) => page.close({ runBeforeUnload: true });
+
 const nothingKept = (page: Page) =>
   page.evaluate(async () => ({
     local: localStorage.length,
@@ -112,7 +115,7 @@ test('a synthetic signal goes from Start to ten prompts and both exports, all la
 });
 
 test('eyes that do not move fail the measurement in plain words, with no broken number', async ({ page, context, browserName }) => {
-  await needsEyeModel(context, browserName);
+  await needsModelInWorker(context, browserName);
   await withFaceCamera(page);
   await page.goto('');
   await button(page, 'Start with my camera').click();
@@ -147,13 +150,13 @@ test('eyes that do not move fail the measurement in plain words, with no broken 
     asked += 1;
     void dialog.dismiss();
   });
-  await page.goto('licences/react-mit.txt').catch(() => {});
-  expect(asked).toBe(1);
+  await leave(page);
+  await expect.poll(() => asked).toBe(1);
   const { tasks, failedMeasurements } = parseRaw(await saved(page, 'Export raw eye numbers', 'eyes'));
   expect(tasks).toEqual([]);
   expect(failedMeasurements).toHaveLength(1);
   expect(failedMeasurements[0]).toMatchObject({ failed: 'eyes-not-travelling', info: { source: 'eyes', path: 'worker' } });
-  await page.goto('licences/react-mit.txt');
+  await Promise.all([page.waitForEvent('close'), leave(page)]);
   expect(asked).toBe(1);
 });
 
@@ -198,7 +201,7 @@ test('real library, synthetic picture: a lost camera interrupts the task, and is
 });
 
 test('Stop camera ends every track and the worker, and leaves nothing in the browser', async ({ page, context, browserName }) => {
-  await needsEyeModel(context, browserName);
+  await needsModelInWorker(context, browserName);
   await withFaceCamera(page);
   await page.goto('');
   await button(page, 'Start with my camera').click();
@@ -380,10 +383,10 @@ test('leaving with runs that are not in a CSV asks first, and not once they are'
     asked.push(dialog.type());
     void dialog.dismiss();
   });
-  await page.goto('about:blank').catch(() => {});
-  expect(asked).toEqual(['beforeunload']);
+  await leave(page);
+  await expect.poll(() => asked).toEqual(['beforeunload']);
   await saved(page, 'Export CSV');
-  await page.goto('about:blank');
+  await Promise.all([page.waitForEvent('close'), leave(page)]);
   expect(asked).toHaveLength(1);
 });
 
