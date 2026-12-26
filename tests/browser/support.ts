@@ -1,9 +1,58 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { Page } from '@playwright/test';
+import { test, type BrowserContext, type Page } from '@playwright/test';
 import { FACE_CROP, FRAME } from './pictures.ts';
 
 export const PHOTO = readFileSync(fileURLToPath(new URL('./fixtures/astronaut.png', import.meta.url))).toString('base64');
+
+const HARNESS_URL = 'http://localhost:4174/orbit/tests/browser/harness.html';
+let eyeModelProblem: Promise<string | null> | undefined;
+
+/** Starts the eye model once, to see whether this engine on this machine can run it at all. */
+async function probeEyeModel(context: BrowserContext): Promise<string | null> {
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('console', (m) => {
+    if (m.text().startsWith('Orbit eye model')) errors.push(m.text().split('\n')[0]);
+  });
+  try {
+    await page.goto(HARNESS_URL);
+    const failure = await page.evaluate(async (photo) => {
+      if (typeof OffscreenCanvas === 'undefined') return 'no-webgl2';
+      const { watchModel, facePicture } = window.orbit;
+      const { model, statuses, untilReady } = watchModel();
+      try {
+        await untilReady(await facePicture(photo));
+        return null;
+      } catch (error) {
+        const last = statuses.at(-1);
+        // A file that does not arrive says nothing about the browser.
+        if (last?.kind !== 'failed' || last.reason === 'download') throw error;
+        return last.reason;
+      } finally {
+        model.stop();
+      }
+    }, PHOTO);
+    if (failure === null) return null;
+    if (failure === 'no-webgl2') return 'no WebGL 2';
+    if (failure === 'no-simd') return 'no WebAssembly SIMD';
+    return ['the eye model does not start in this browser', ...errors].join('. ');
+  } finally {
+    await page.close();
+  }
+}
+
+/**
+ * For a test that needs the eye model. Chromium always runs it, so a model that is missing there fails.
+ * In the other engines the test is reported as not run, with the reason, where the model cannot run.
+ */
+export async function needsEyeModel(context: BrowserContext, browserName: string): Promise<void> {
+  if (browserName === 'chromium') return;
+  // The first test of a worker waits for the probe as well as for itself.
+  if (!eyeModelProblem) test.setTimeout(test.info().timeout + 45_000);
+  const problem = await (eyeModelProblem ??= probeEyeModel(context));
+  test.skip(problem !== null, `not run: ${problem}`);
+}
 
 export type CameraMode = 'face' | 'follower' | 'refused' | 'none' | 'busy' | 'silent' | 'late';
 

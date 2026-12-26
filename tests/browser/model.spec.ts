@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { PHOTO, withFaceCamera } from './support.ts';
+import { needsEyeModel, PHOTO, withFaceCamera } from './support.ts';
 
 const HARNESS = 'tests/browser/harness.html';
 const WORKER_SCRIPT = /\/assets\/eyeWorker-[^/]*\.js$/;
@@ -17,13 +17,7 @@ async function open(page: Page) {
   return seen;
 }
 
-test.beforeEach(async ({ page, browserName }) => {
-  if (browserName === 'chromium') return;
-  const webgl2 = await page.evaluate(
-    () => typeof OffscreenCanvas !== 'undefined' && !!new OffscreenCanvas(1, 1).getContext('webgl2'),
-  );
-  test.skip(!webgl2, 'not run: no WebGL 2');
-});
+test.beforeEach(({ context, browserName }) => needsEyeModel(context, browserName));
 
 test('finds one face in the worker, and contacts nothing outside Orbit', async ({ page, baseURL }) => {
   const seen = await open(page);

@@ -1,0 +1,74 @@
+name: Test and publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx playwright install --with-deps
+      - name: Build
+        run: npm run build
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+      - run: npm run scan
+      - name: Note what was built
+        run: find dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/build.sha256"
+      - name: Browser tests
+        id: browser
+        run: npm run test:browser -- --reporter=list,html,json
+        env:
+          ORBIT_BUILT: 1
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/report.json
+      - name: Summary of the browser tests
+        if: ${{ !cancelled() && steps.browser.outcome != 'skipped' }}
+        run: node scripts/test-summary.mjs test-results/report.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the test report
+        if: ${{ failure() && steps.browser.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-${{ github.run_attempt }}
+          path: playwright-report/
+      - name: Check that the tests left the build as it was
+        run: find dist -type f -print0 | sort -z | xargs -0 sha256sum | diff "$RUNNER_TEMP/build.sha256" -
+      # The publish job takes this upload, so what goes public is what was tested.
+      - name: Hand the tested build to the publish job
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
+      - id: deployment
+        uses: actions/deploy-pages@v5

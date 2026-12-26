@@ -5,6 +5,8 @@ const PORT = 4174;
 const SITE_PORT = 4175;
 /** A Chromium already on this machine; without it, all three engines run. */
 const chromium = process.env.ORBIT_CHROMIUM;
+/** Serve dist/ as it is: the workflow publishes the very files these tests ran against. */
+const built = process.env.ORBIT_BUILT === '1';
 
 const engine = (name: 'chromium' | 'firefox' | 'webkit', device: string) => ({
   name,
@@ -40,7 +42,7 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: `npx vite build && npx vite preview --port ${SITE_PORT} --strictPort --bypass-lock`,
+      command: `${built ? '' : 'npx vite build && '}npx vite preview --port ${SITE_PORT} --strictPort --bypass-lock`,
       url: `http://localhost:${SITE_PORT}/orbit/`,
       reuseExistingServer: false,
       timeout: 120_000,

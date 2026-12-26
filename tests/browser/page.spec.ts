@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { layout, unitPosition } from '../../src/engine/dots.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
-import { withFaceCamera } from './support.ts';
+import { needsEyeModel, withFaceCamera } from './support.ts';
 
 const LAPTOP = { width: 1366, height: 768 };
 test.use({ baseURL: 'http://localhost:4175/orbit/', viewport: LAPTOP });
@@ -10,15 +10,6 @@ test.use({ baseURL: 'http://localhost:4175/orbit/', viewport: LAPTOP });
 const SYNTHETIC = '?input=synthetic&fast=1';
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole('button', { name, exact: typeof name === 'string' });
-
-/** As in model.spec.ts: an engine without WebGL 2 on this machine cannot run the eye model. */
-async function needsEyeModel(page: Page, browserName: string) {
-  if (browserName === 'chromium') return;
-  const webgl2 = await page.evaluate(
-    () => typeof OffscreenCanvas !== 'undefined' && !!new OffscreenCanvas(1, 1).getContext('webgl2'),
-  );
-  test.skip(!webgl2, 'not run: no WebGL 2');
-}
 
 let violations: string[];
 let outside: string[];
@@ -120,8 +111,8 @@ test('a synthetic signal goes from Start to ten prompts and both exports, all la
   expect(await nothingKept(page)).toEqual(NOTHING);
 });
 
-test('eyes that do not move fail the measurement in plain words, with no broken number', async ({ page, browserName }) => {
-  await needsEyeModel(page, browserName);
+test('eyes that do not move fail the measurement in plain words, with no broken number', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await withFaceCamera(page);
   await page.goto('');
   await button(page, 'Start with my camera').click();
@@ -145,8 +136,8 @@ test('eyes that do not move fail the measurement in plain words, with no broken 
   expect(await video.evaluate((v) => v === (window as unknown as { first: Element }).first && !(v as HTMLVideoElement).paused)).toBe(true);
 });
 
-test('real library, synthetic picture: a lost camera interrupts the task, and is not a miss', async ({ page, browserName }) => {
-  await needsEyeModel(page, browserName);
+test('real library, synthetic picture: a lost camera interrupts the task, and is not a miss', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await cameraToTasks(page);
   await button(page, 'Start the task').click();
   await inTask(page);
@@ -170,8 +161,8 @@ test('real library, synthetic picture: a lost camera interrupts the task, and is
   await expect(button(page, 'Start the task')).toBeEnabled({ timeout: 30_000 });
 });
 
-test('Stop camera ends every track and the worker, and leaves nothing in the browser', async ({ page, browserName }) => {
-  await needsEyeModel(page, browserName);
+test('Stop camera ends every track and the worker, and leaves nothing in the browser', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await withFaceCamera(page);
   await page.goto('');
   await button(page, 'Start with my camera').click();
@@ -209,8 +200,8 @@ test('Stop answers the open permission question for good, and a late Allow turns
   await expect(page.locator('.indicator')).toHaveText('Camera on');
 });
 
-test('Stop during the download ends the camera, and it can be turned on again', async ({ page, browserName }) => {
-  await needsEyeModel(page, browserName);
+test('Stop during the download ends the camera, and it can be turned on again', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await withFaceCamera(page);
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -264,8 +255,8 @@ async function followsFormula(page: Page, startTimes: number[]) {
   }
 }
 
-test('dots stand still while the face is lost, and are back on their formula when it returns', async ({ page, browserName }) => {
-  await needsEyeModel(page, browserName);
+test('dots stand still while the face is lost, and are back on their formula when it returns', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await cameraToTasks(page);
   await button(page, 'Look without following').click();
   await button(page, 'Start the task').click();
@@ -288,8 +279,8 @@ test('dots stand still while the face is lost, and are back on their formula whe
   await expect(page.getByText('Yes, for a second or more')).toBeVisible();
 });
 
-test('the camera controls, both exports and the list of runs work from the keyboard', async ({ page, browserName }) => {
-  await needsEyeModel(page, browserName);
+test('the camera controls, both exports and the list of runs work from the keyboard', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
   await cameraToTasks(page);
   for (let run = 0; run < 2; run++) {
     await byKeyboard(page, 'Start the task');
