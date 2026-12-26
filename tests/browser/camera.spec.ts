@@ -234,10 +234,12 @@ function frameTimes(page: Page) {
   return page.evaluate(async () => {
     const times: number[] = [];
     const gaps: number[] = [];
-    const camera = (await window.orbit.openCamera(
+    let problem = 'none';
+    const camera = await window.orbit.openCamera(
       (_, t) => (times.push(t), gaps.push(Math.abs(performance.now() - t))),
-      () => {},
-    ))!;
+      (p) => (problem = p),
+    );
+    if (!camera) throw new Error(`the camera did not open: ${problem}`);
     while (times.length < 20) await new Promise((r) => setTimeout(r, 20));
     camera.stop();
     return { times, worst: Math.max(...gaps) };

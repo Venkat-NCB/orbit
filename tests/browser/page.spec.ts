@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { layout, unitPosition } from '../../src/engine/dots.ts';
 import { parseRaw } from '../../src/lab/csv.ts';
-import { needsEyeModel, needsModelInWorker, test, withFaceCamera } from './support.ts';
+import { needsEyeModel, test, webgl2Here, withFaceCamera } from './support.ts';
 
 const LAPTOP = { width: 1366, height: 768 };
 test.use({ baseURL: 'http://localhost:4175/orbit/', viewport: LAPTOP });
@@ -44,9 +44,24 @@ async function cameraToTasks(page: Page) {
   await withFaceCamera(page, 'follower');
   await page.goto('');
   await button(page, 'Start with my camera').click();
-  await button(page, 'Go on to measuring').click({ timeout: 30_000 });
+  await startMeasuring(page);
+  const [measured, failed] = [button(page, 'Go on to the tasks'), page.getByRole('alert')];
+  await expect(measured.or(failed)).toBeVisible({ timeout: 20_000 });
+  // On a machine that is too slow the measurement fails, and this names the reason that the page gives.
+  await expect(failed).toHaveCount(0);
+  await measured.click();
+}
+
+/** Measuring takes 12 readings a second or more, so this waits until the model is up to speed. */
+async function upToSpeed(page: Page) {
+  const rate = page.locator('dt', { hasText: 'Eye readings a second' }).locator('+ dd');
+  await expect(rate).toHaveText(/^(1[4-9]|[2-9]\d)/, { timeout: 30_000 });
+}
+
+async function startMeasuring(page: Page) {
+  await upToSpeed(page);
+  await button(page, 'Go on to measuring').click();
   await button(page, 'Start measuring').click();
-  await button(page, 'Go on to the tasks').click({ timeout: 20_000 });
 }
 
 const inTask = (page: Page) => expect(page.getByText('Now press:')).toBeVisible();
@@ -115,7 +130,8 @@ test('a synthetic signal goes from Start to ten prompts and both exports, all la
 });
 
 test('eyes that do not move fail the measurement in plain words, with no broken number', async ({ page, context, browserName }) => {
-  await needsModelInWorker(context, browserName);
+  await needsEyeModel(context, browserName);
+  const path = (await webgl2Here(context)).worker ? 'worker' : 'main page';
   await withFaceCamera(page);
   await page.goto('');
   await button(page, 'Start with my camera').click();
@@ -133,6 +149,7 @@ test('eyes that do not move fail the measurement in plain words, with no broken 
   expect(await video.boundingBox()).toEqual(await page.locator('.camera-frame').boundingBox());
   await video.evaluate((v) => Object.assign(window, { first: v }));
 
+  await upToSpeed(page);
   await button(page, 'Go on to measuring').click();
   expect((await video.boundingBox())!.width).toBe(1);
   await button(page, 'Start measuring').click();
@@ -155,7 +172,7 @@ test('eyes that do not move fail the measurement in plain words, with no broken 
   const { tasks, failedMeasurements } = parseRaw(await saved(page, 'Export raw eye numbers', 'eyes'));
   expect(tasks).toEqual([]);
   expect(failedMeasurements).toHaveLength(1);
-  expect(failedMeasurements[0]).toMatchObject({ failed: 'eyes-not-travelling', info: { source: 'eyes', path: 'worker' } });
+  expect(failedMeasurements[0]).toMatchObject({ failed: 'eyes-not-travelling', info: { source: 'eyes', path } });
   await Promise.all([page.waitForEvent('close'), leave(page)]);
   expect(asked).toBe(1);
 });
@@ -165,8 +182,7 @@ test('real library, synthetic picture: a mirrored camera is named, and the visit
   await withFaceCamera(page, 'mirrored');
   await page.goto('');
   await button(page, 'Start with my camera').click();
-  await button(page, 'Go on to measuring').click({ timeout: 30_000 });
-  await button(page, 'Start measuring').click();
+  await startMeasuring(page);
   await expect(page.getByRole('alert')).toHaveText(
     'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',
     { timeout: 20_000 },
@@ -201,12 +217,12 @@ test('real library, synthetic picture: a lost camera interrupts the task, and is
 });
 
 test('Stop camera ends every track and the worker, and leaves nothing in the browser', async ({ page, context, browserName }) => {
-  await needsModelInWorker(context, browserName);
+  await needsEyeModel(context, browserName);
   await withFaceCamera(page);
   await page.goto('');
   await button(page, 'Start with my camera').click();
   await expect(page.getByText('One face in view')).toBeVisible({ timeout: 30_000 });
-  expect(page.workers()).toHaveLength(1);
+  expect(page.workers()).toHaveLength((await webgl2Here(context)).worker ? 1 : 0);
   await button(page, 'Stop camera').click();
   await expect(page.locator('.indicator')).toHaveText('Camera off');
   await expect(status(page)).toHaveText('Camera off.');

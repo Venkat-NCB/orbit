@@ -13,6 +13,10 @@ const firefoxWindow = process.env.ORBIT_FIREFOX_WINDOW === '1';
 
 const engine = (name: 'chromium' | 'firefox' | 'webkit', device: string) => ({
   name,
+  // These two draw WebGL in software, which takes most of a machine, so their tests run one at a time and may take
+  // longer. In Firefox that also keeps its windows apart: one window covers another on the made-up screen, and Firefox
+  // slows the drawing of a covered window until a test waits for it in vain.
+  ...(name !== 'chromium' && { workers: 1, timeout: 120_000 }),
   use: {
     ...devices[device],
     ...(name === 'firefox' && firefoxWindow && { headless: false }),

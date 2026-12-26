@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { SAID, START_FAILED, summary, warnings, WEBGL2 } from '../../scripts/test-summary.mjs';
+import { LEFT, SAID, START_FAILED, summary, warnings, WEBGL2 } from '../../scripts/test-summary.mjs';
 
 const ran = (projectName: string, status: string, reason?: string, results = [status]) => ({
   projectName,
@@ -120,7 +120,9 @@ test('gives each engine’s WebGL 2, and what the eye model said in the tests th
       '- Playwright WebKit, 2 tests: Orbit eye model (worker): Error: one two\n' +
       '- Playwright WebKit, 1 test: Orbit eye model (main page): Error: three\n',
   );
-  expect(summary(report)).not.toMatch(/WebGL 2 in each|What the eye model said/);
+  const left = summary(reportOf(noted('webkit', 'unexpected', { type: LEFT, description: 'a.spec.ts:1: Camera off\nvideo' })));
+  expect(left).toContain('Where the tests that failed left the page:\n\n- Playwright WebKit, 1 test: a.spec.ts:1: Camera off video\n');
+  expect(summary(report)).not.toMatch(/left the page|WebGL 2 in each|What the eye model said/);
 });
 
 test('the command writes the same text to the log and to the summary page', () => {
@@ -135,4 +137,10 @@ test('the command writes the same text to the log and to the summary page', () =
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test('a run of one engine lists that engine only', () => {
+  const text = summary({ ...reportOf(ran('firefox', 'expected')), errors: [] }, 'firefox');
+  expect(text).toContain('| Firefox | 1 | 0 | 0 |');
+  expect(text).not.toMatch(/Chromium|WebKit/);
 });

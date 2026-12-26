@@ -23,7 +23,9 @@ test('notes what WebGL 2 this browser has', async ({ context, browser, browserNa
   const word = (yes: boolean) => (yes ? 'yes' : 'no');
   const description = `version ${browser.version()}: page ${word(has.page)}, plain worker ${word(has.worker)}`;
   test.info().annotations.push({ type: WEBGL2, description });
-  if (browserName === 'chromium') expect(has).toEqual({ page: true, worker: true });
+  // Where it is known to be there, losing it would turn the model tests into "not run" with nobody told.
+  const known = browserName === 'chromium' || (browserName === 'firefox' && process.env.ORBIT_FIREFOX_WINDOW === '1');
+  if (known) expect(has).toEqual({ page: true, worker: true });
 });
 
 test('finds one face in the worker, and contacts nothing outside Orbit', async ({ page, baseURL, context, browserName }) => {
@@ -122,6 +124,27 @@ test('finds one face on the main page when the worker keeps failing', async ({ p
   expect(page.workers()).toHaveLength(0);
   expect(seen.requests.filter((url) => !url.startsWith(baseURL!))).toEqual([]);
   expect(seen.violations).toEqual([]);
+});
+
+test('a worker without WebGL 2 sends the model to the main page at once', async ({ page, context, browserName }) => {
+  await needsEyeModel(context, browserName);
+  await page.route(WORKER_SCRIPT, async (route) => {
+    const real = await route.fetch();
+    await route.fulfill({ response: real, body: `OffscreenCanvas.prototype.getContext = () => null;\n${await real.text()}` });
+  });
+  const seen = await open(page);
+  const result = await page.evaluate(async (photo) => {
+    const { watchModel, facePicture } = window.orbit;
+    const { statuses, faces, untilReady } = watchModel();
+    const picture = await facePicture(photo);
+    await untilReady(picture);
+    return { found: (await faces(picture)).length, statuses: statuses.filter((s) => s.kind !== 'loading') };
+  }, PHOTO);
+  expect(result).toEqual({ found: 1, statuses: [{ kind: 'restarting' }, { kind: 'ready', path: 'main page' }] });
+  expect(seen.workers).toBe(1);
+  // The model's code came once, for the page.
+  expect(seen.requests.filter((url) => /\/faceModel-/.test(url))).toHaveLength(1);
+  await expect.poll(() => page.workers().length).toBe(0);
 });
 
 /** Replaces the first worker with one that passes the self-test and then does `next` at each later frame. */

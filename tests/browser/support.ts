@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test as base, type BrowserContext, type Page } from '@playwright/test';
-import { SAID, START_FAILED } from '../../scripts/test-summary.mjs';
+import { LEFT, SAID, START_FAILED } from '../../scripts/test-summary.mjs';
 import { HARNESS_URL } from './harnessAddress.ts';
 import { FACE_CROP, FRAME } from './pictures.ts';
 
@@ -22,6 +22,33 @@ async function listen(page: Page): Promise<Set<string>> {
   return lines;
 }
 
+/** What the page shows, and whether its video, its drawing and its WebGL still work, in one line. */
+async function howItStands(page: Page): Promise<string> {
+  const look = page.evaluate(async () => {
+    const text = (at: string) => document.querySelector<HTMLElement>(at)?.innerText.replace(/\s*\n\s*/g, ' | ');
+    const video = document.querySelector('video');
+    const tracks = (video?.srcObject as MediaStream | null)?.getTracks().map((t) => t.readyState + (t.muted ? ' muted' : ''));
+    const count = { drawings: 0, pictures: 0 };
+    const start = video?.currentTime;
+    const drawn = () => void ((count.drawings += 1), requestAnimationFrame(drawn));
+    const seen = () => void ((count.pictures += 1), video?.requestVideoFrameCallback?.(seen));
+    requestAnimationFrame(drawn);
+    video?.requestVideoFrameCallback?.(seen);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return JSON.stringify({
+      ...count,
+      video: video && { paused: video.paused, ready: video.readyState, moved: video.currentTime - start!, tracks },
+      hidden: document.hidden,
+      webgl2: !!new OffscreenCanvas(1, 1).getContext('webgl2'),
+      indicator: text('.indicator'),
+      status: text('.status'),
+      main: text('main')?.slice(0, 400),
+    });
+  });
+  const tooLong = new Promise<string>((resolve) => setTimeout(() => resolve('the page gave no answer for 5 seconds'), 5000));
+  return Promise.race([look, tooLong]).catch((error: Error) => `the page could not be asked: ${error.message}`);
+}
+
 /** A test that did not pass leaves what the eye model said in the report, which the summary puts in the log. */
 export const test = base.extend<{ eyeModelSaid: void }>({
   eyeModelSaid: [
@@ -30,6 +57,9 @@ export const test = base.extend<{ eyeModelSaid: void }>({
       await use();
       if (info.status === 'passed') return;
       for (const description of lines) info.annotations.push({ type: SAID, description });
+      if (info.status === 'skipped') return;
+      const where = `${info.titlePath[0]}:${info.line}`;
+      info.annotations.push({ type: LEFT, description: `${where}: ${await howItStands(page)}` });
     },
     { auto: true },
   ],
@@ -40,7 +70,9 @@ let webgl2: Promise<{ page: boolean; worker: boolean }> | undefined;
 /** Whether this browser gives WebGL 2 to a page and to a worker that hold none of Orbit's code. */
 export function webgl2Here(context: BrowserContext) {
   return (webgl2 ??= (async () => {
-    const page = await context.newPage();
+    // A browser of its own, because a WebGL context that is still held somewhere can keep another from starting.
+    const browser = await context.browser()!.browserType().launch();
+    const page = await browser.newPage();
     const has = "typeof OffscreenCanvas !== 'undefined' && !!new OffscreenCanvas(1, 1).getContext('webgl2')";
     try {
       await page.route('**/plain.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
@@ -59,7 +91,7 @@ export function webgl2Here(context: BrowserContext) {
       // After the worker has ended: one WebGL context can keep another from starting.
       return { page: await page.evaluate<boolean>(has), worker: inWorker };
     } finally {
-      await page.close();
+      await browser.close();
     }
   })());
 }
@@ -68,7 +100,8 @@ let eyeModelProblem: Promise<string | null> | undefined;
 
 /** Starts the eye model once, to see whether this engine on this machine can run it at all. */
 async function probeEyeModel(context: BrowserContext): Promise<string | null> {
-  const page = await context.newPage();
+  const browser = await context.browser()!.browserType().launch();
+  const page = await browser.newPage();
   const errors = await listen(page);
   try {
     await page.goto(HARNESS_URL);
@@ -94,7 +127,7 @@ async function probeEyeModel(context: BrowserContext): Promise<string | null> {
     if (failure === 'no-simd') return 'not run: no WebAssembly SIMD';
     return [START_FAILED, ...errors].join('. ');
   } finally {
-    await page.close();
+    await browser.close();
   }
 }
 
@@ -120,6 +153,8 @@ export async function needsEyeModel(context: BrowserContext, browserName: string
   if (browserName === 'chromium') return;
   // The first test of a worker waits for the probe as well as for itself.
   if (!eyeModelProblem) test.setTimeout(test.info().timeout + 45_000);
+  // First, because the model holds a WebGL context too.
+  await webgl2Here(context);
   const problem = await (eyeModelProblem ??= probeEyeModel(context));
   test.skip(problem !== null, problem ?? '');
 }
