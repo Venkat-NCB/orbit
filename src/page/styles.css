@@ -2,12 +2,16 @@
   color-scheme: light dark;
   --paper: #f6f4ee;
   --ink: #1b1c1f;
+  --accent: #0f5c63;
+  --lines: #858a91;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --paper: #121416;
     --ink: #eceae4;
+    --accent: #7fd1c7;
+    --lines: #70757c;
   }
 }
 
@@ -25,4 +29,62 @@ body {
   width: 1px;
   height: 1px;
   pointer-events: none;
+}
+
+/* Clipped to its own square, so that the turning picture's corners never make the page scroll. */
+.orbit {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.orbit > * {
+  grid-area: 1 / 1;
+}
+
+.orbit-path,
+.orbit-ring,
+.orbit-tick {
+  fill: none;
+}
+
+.orbit-path {
+  stroke: var(--lines);
+  stroke-width: 1.5;
+}
+
+.orbit-ring {
+  stroke: var(--accent);
+  stroke-width: 6;
+}
+
+.orbit-tick {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.orbit-dot {
+  fill: var(--accent);
+}
+
+.orbit-label {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 1px solid var(--lines);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1.125rem;
+  pointer-events: auto;
+}
+
+.orbit-label:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
 }
