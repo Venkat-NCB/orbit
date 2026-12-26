@@ -32,6 +32,8 @@ export const MEASURE_FAILED: Record<MeasureFailure | 'stopped', string> = {
     'Your eyes were not travelling with the dot. Follow the dot itself, keep your head still, then measure again.',
   'no-clear-delay':
     'Your eyes moved, but not clearly in step with the dot. Follow the dot, keep your head still, then measure again.',
+  'mirrored-picture':
+    'Your camera seems to send a mirrored picture. Turn mirroring off in the camera’s settings, then measure again.',
   stopped: 'The measurement was stopped before it had finished. Measure again when you are ready.',
 };
 

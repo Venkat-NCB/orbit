@@ -1,3 +1,5 @@
+import { seeded } from '../random.ts';
+
 export type TaskKind = 'press' | 'read' | 'look' | 'head';
 
 export interface TaskPlan { kind: TaskKind; dots: 2 | 4 | 6; prompts: string[]; lengthMs: number }
@@ -40,17 +42,6 @@ function names(labels: string[], seed: number): string[] {
     }
     if (new Set(chosen).size === labels.length) return chosen;
   }
-}
-
-/** Mulberry32: numbers from 0 up to 1. */
-function seeded(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), state | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-  };
 }
 
 /** `stillMs` is for shortened synthetic runs only. */

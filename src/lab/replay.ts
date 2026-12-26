@@ -1,5 +1,5 @@
 import { createEngine } from '../engine/engine.ts';
-import { BLINK_OPENNESS, measure, type MeasureFailure } from '../engine/measure.ts';
+import { isShut, measure, type FailedMeasure } from '../engine/measure.ts';
 import type { EngineConfig, Measurement, Reading, Target } from '../engine/types.ts';
 import type { Recording } from './csv.ts';
 import { eyesSeen, type Seen } from './seen.ts';
@@ -8,7 +8,7 @@ import { ANSWER_MS, IDLE_MS, type TrialRow } from './trials.ts';
 /** A number the file could not hold makes its reading unusable. */
 function reread(r: Reading, openLevel: number): Reading {
   const usable = r.usable && [r.x, r.y, r.openness, r.faceSize].every(Number.isFinite);
-  return { ...r, usable, blink: usable && r.openness < BLINK_OPENNESS * openLevel };
+  return { ...r, usable, blink: usable && isShut(r.openness, openLevel) };
 }
 
 function scorer(task: Recording['info']['task']) {
@@ -83,7 +83,7 @@ function scorer(task: Recording['info']['task']) {
 export function replay(
   rec: Recording,
   config: EngineConfig,
-): { rows: TrialRow[]; cutShort: number[]; seen: Seen; measurement: Measurement | { failed: MeasureFailure } } {
+): { rows: TrialRow[]; cutShort: number[]; seen: Seen; measurement: Measurement | FailedMeasure } {
   const measurement = measure(rec.rest, rec.follow, rec.path, config.smoothing);
   const { task } = rec.info;
   if ('failed' in measurement) {

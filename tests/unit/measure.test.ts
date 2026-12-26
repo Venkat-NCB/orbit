@@ -50,11 +50,11 @@ describe('synthetic measurement', () => {
   it('synthetic: drops 100 ms either side of a blink', () => {
     // 30 readings, 6 of them shut: 24 would remain without the margins, 18 with them.
     expect(measure(blinking(still(1000), [390]), following(), path, average))
-      .toEqual({ failed: 'too-few-readings' });
+      .toEqual({ failed: 'too-few-readings', ratio: null, agreement: null });
   });
 
   it('synthetic: says when there are too few readings', () => {
-    const few = { failed: 'too-few-readings' };
+    const few = { failed: 'too-few-readings', ratio: null, agreement: null };
     expect(measure(still(3000).slice(0, 10), following(), path, average)).toEqual(few);
     expect(measure(still(3000), following().slice(0, 10), path, average)).toEqual(few);
     expect(measure([], [], path, average)).toEqual(few);
@@ -66,7 +66,7 @@ describe('synthetic measurement', () => {
     // 3 s at 30 a second: 90 readings, 60 of them after the first second.
     expect(measure(still(3000), following({ to: 13000 }), path, average)).not.toHaveProperty('failed');
     expect(measure(still(3000), following({ to: 13000 }).slice(0, -1), path, average))
-      .toEqual({ failed: 'too-few-readings' });
+      .toEqual({ failed: 'too-few-readings', ratio: null, agreement: null });
   });
 
   for (const field of ['x', 'y', 'openness', 'faceSize'] as const) {
@@ -86,12 +86,12 @@ describe('synthetic measurement', () => {
 
   it('synthetic: says when the eyes stay still during the follow', () => {
     const travelling = { failed: 'eyes-not-travelling' };
-    expect(measure(still(3000), following({ travel: 0 }), path, average)).toEqual(travelling);
-    expect(measure(still(3000, 0), following({ travel: 0, noise: 0 }), path, average)).toEqual(travelling);
+    expect(measure(still(3000), following({ travel: 0 }), path, average)).toMatchObject(travelling);
+    expect(measure(still(3000, 0), following({ travel: 0, noise: 0 }), path, average)).toMatchObject(travelling);
   });
 
   it('synthetic: says when no delay is clear', () => {
-    expect(measure(still(3000), following({ noise: 2 }), path, average)).toEqual({ failed: 'no-clear-delay' });
+    expect(measure(still(3000), following({ noise: 2 }), path, average)).toMatchObject({ failed: 'no-clear-delay' });
   });
 
   it('synthetic: no number is ever NaN or infinite, even from a noiseless signal', () => {
@@ -99,5 +99,36 @@ describe('synthetic measurement', () => {
     expect(numbers(m)).toHaveLength(10);
     expect(numbers(m).every(Number.isFinite)).toBe(true);
     expect(m.restNoise).toEqual({ x: 1e-6, y: 1e-6, rawX: 1e-6, rawY: 1e-6 });
+  });
+});
+
+describe('synthetic measurement that fails', () => {
+  const flipped = (readings: Reading[]) => readings.map((r) => ({ ...r, x: -r.x }));
+
+  it('synthetic: gives the ratio and the best agreement it found', () => {
+    const away = measure(still(3000), still(6000, 0.1, 9), path, average);
+    expect(away).toMatchObject({ failed: 'eyes-not-travelling' });
+    if (!('failed' in away)) return;
+    expect(away.ratio!).toBeLessThan(1);
+    expect(away.agreement!).toBeLessThan(0.6);
+  });
+
+  it('synthetic: names a mirrored camera, and does not measure with it', () => {
+    for (const noise of [0.05, 0.1, 0.2]) {
+      const result = measure(flipped(still(3000, noise)), flipped(following({ noise })), path, average);
+      expect(result).toMatchObject({ failed: 'mirrored-picture' });
+      if (!('failed' in result)) return;
+      expect(result.agreement!).toBeGreaterThan(0.8);
+      expect(result.ratio!).toBeGreaterThan(1);
+    }
+  });
+
+  it('synthetic: never blames a mirror for resting eyes, nor for eyes that follow in heavy noise', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const o = { path, delayMs: 180, noise: seed % 2 ? 0.1 : 0.7, correlatedMs: seed % 3 ? 300 : 0 };
+      const rest = followSignal({ ...o, travel: 0, from: 0, to: 2000, seed });
+      const follow = followSignal({ ...o, travel: seed % 2 ? 0 : 1, from: 10000, to: 16000, seed: seed + 1000 });
+      expect(measure(rest, follow, path, average), `seed ${seed}`).not.toMatchObject({ failed: 'mirrored-picture' });
+    }
   });
 });

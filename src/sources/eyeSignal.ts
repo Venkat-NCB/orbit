@@ -1,4 +1,4 @@
-import { BLINK_OPENNESS } from '../engine/measure.ts';
+import { isShut } from '../engine/measure.ts';
 import type { Reading } from '../engine/types.ts';
 
 export interface FacePoints {
@@ -109,7 +109,7 @@ export function toReading(faces: FacePoints[], t: number, frame: Frame, openLeve
     x,
     y,
     usable: true,
-    blink: openLevel !== null && openness < BLINK_OPENNESS * openLevel,
+    blink: openLevel !== null && isShut(openness, openLevel),
     openness,
     head,
     faceSize,
