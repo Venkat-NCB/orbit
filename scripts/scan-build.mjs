@@ -50,6 +50,9 @@ const FORBIDDEN = [
 /** Ways out that pass no proxy, or that the library has no use for. The build holds none of them. */
 const UNSEEN = /RTCPeerConnection|WebTransport|sendBeacon/;
 
+const STARTED = /new Worker\(\s*new URL\(\s*["'\x60][^"'\x60]*?([^"'\x60/]+\.js)["'\x60]/g;
+const IMPORTED = /(?:\bfrom|\bimport)\s*(?:\(\s*)?["'\x60][^"'\x60]*?([^"'\x60/]+\.js)["'\x60]/g;
+
 const PICTURE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|heic|tiff?|svg)$/i;
 const PICTURE_STARTS = ['\x89PNG\r\n\x1a\n', '\xff\xd8\xff', 'GIF87a', 'GIF89a'];
 
@@ -130,6 +133,19 @@ function scanBuild(dist, list, fixtures) {
   return problems;
 }
 
+/** WebKit runs a module worker's entry file a second time when another file imports it (WebKit bug 324459). */
+function scanWorkers(dist) {
+  const scripts = filesIn(dist)
+    .filter((file) => file.endsWith('.js'))
+    .map((file) => ({ file, code: readFileSync(join(dist, file), 'utf8') }));
+  const entries = new Set(scripts.flatMap(({ code }) => [...code.matchAll(STARTED)].map((m) => m[1])));
+  return scripts.flatMap(({ file, code }) =>
+    [...code.matchAll(IMPORTED)]
+      .filter((m) => entries.has(m[1]))
+      .map((m) => ({ file, address: m[1], reason: 'imports the worker’s entry file, which WebKit then runs twice' })),
+  );
+}
+
 /** What a module imports: a path, or null where it is worked out while running. */
 function imports(code) {
   const written = code.matchAll(/(?:\bfrom|\bimport)\s*(["'])([^"'\n]+)\1|\bimport\s*\(\s*(?:(["'])([^"'\n]+)\3)?/g);
@@ -176,7 +192,7 @@ export function scan(root, dist = join(root, 'dist')) {
   const list = JSON.parse(readFileSync(join(root, 'scripts/allowed-addresses.json'), 'utf8'));
   const photos = join(root, 'tests/browser/fixtures');
   const fixtures = new Set(filesIn(photos).map((name) => sha256(readFileSync(join(photos, name)))));
-  return [...scanBuild(dist, list, fixtures), ...scanSource(root)];
+  return [...scanBuild(dist, list, fixtures), ...scanWorkers(dist), ...scanSource(root)];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -184,5 +200,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const problems = scan(root);
   for (const { file, address, reason } of problems) console.error([file, address, reason].filter(Boolean).join(': '));
   if (problems.length > 0) process.exitCode = 1;
-  else console.log('Scan passed: no unlisted address, forbidden feature or boundary break.');
+  else console.log('Scan passed: no unlisted address, forbidden feature, boundary break or import of the worker’s entry file.');
 }

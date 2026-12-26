@@ -128,7 +128,7 @@ const runOnPage: StartRunner = (bytes) => {
     const loader = await import(/* @vite-ignore */ eyeFileUrl('loader'));
     if (ended) throw new Error('the model was ended');
     Object.assign(self, { ModuleFactory: loader.default });
-    return createFaceModel(bytes.wasm, bytes.model, '');
+    return createFaceModel(bytes.wasm, bytes.model, { loader: '', wasm: eyeFileUrl('wasm') });
   })();
 
   return {

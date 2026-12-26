@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -189,6 +189,27 @@ describe('addresses in the build', () => {
   });
 });
 
+describe('the worker’s entry file', () => {
+  const worker = 'dist/assets/eyeWorker-ab_-12cd.js';
+  const page = { 'dist/assets/index.js': 'new Worker(new URL(`/orbit/assets/eyeWorker-ab_-12cd.js`,``+import.meta.url),{type:`module`})', [worker]: 'onmessage=()=>import(`./faceModel.js`)' };
+
+  test('may be started and may import, but no built file may import it', () => {
+    expect(found({ ...page, 'dist/assets/faceModel.js': 'export{}' })).toEqual([]);
+  });
+
+  test.each([
+    'import{t as e}from"./eyeWorker-ab_-12cd.js";',
+    'import"./eyeWorker-ab_-12cd.js";',
+    'export*from`./eyeWorker-ab_-12cd.js`;',
+    'await import(`./eyeWorker-ab_-12cd.js`)',
+    "import ( './eyeWorker-ab_-12cd.js' )",
+  ])('imported by %s fails', (code) => {
+    expect(found({ ...page, 'dist/assets/faceModel.js': code })).toEqual([
+      { file: 'assets/faceModel.js', address: 'eyeWorker-ab_-12cd.js', reason: 'imports the worker’s entry file, which WebKit then runs twice' },
+    ]);
+  });
+});
+
 describe('licence texts', () => {
   const name = 'licences/a.txt';
   const text = `See ${PLANTED} and //example.com/b`;
@@ -289,8 +310,13 @@ test('the real build passes', { timeout: 60_000 }, () => {
   cpSync(join(root, 'tests/browser/fixtures/astronaut.png'), join(dist, 'assets/photo.bin'));
   const licence = join(dist, 'licences/react-mit.txt');
   writeFileSync(licence, `${readFileSync(licence, 'utf8')}\n${PLANTED}\n`);
+  // And an import of the worker's entry file, under the name this build gave it.
+  const built = readdirSync(join(dist, 'assets'));
+  const [entry] = built.filter((file) => file.startsWith('eyeWorker-'));
+  const model = built.find((file) => file.startsWith('faceModel-'))!;
+  appendFileSync(join(dist, 'assets', model), `\nimport"./${entry}";`);
   const problems = scan(root, dist);
-  expect(new Set(problems.map((p) => p.file))).toEqual(new Set(['assets/photo.bin', 'licences/react-mit.txt']));
+  expect(new Set(problems.map((p) => p.file))).toEqual(new Set(['assets/photo.bin', 'licences/react-mit.txt', `assets/${model}`]));
   expect(problems).toContainEqual({ file: 'assets/photo.bin', reason: 'a picture must not be published' });
 });
 

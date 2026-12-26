@@ -1,5 +1,4 @@
 import { FaceLandmarker } from '@mediapipe/tasks-vision';
-import { eyeFileUrl } from './eyeFiles.ts';
 import type { FacePoints } from './eyeSignal.ts';
 
 export interface FaceModel {
@@ -7,11 +6,18 @@ export interface FaceModel {
   close(): void;
 }
 
-/** An empty `loaderPath` means that the caller has already set `self.ModuleFactory`. */
-export async function createFaceModel(wasm: ArrayBuffer, model: Uint8Array, loaderPath: string): Promise<FaceModel> {
+/**
+ * The addresses of the library's own files are passed in, because a module shared with the worker's entry file would be
+ * built into that file. An empty loader address means that the caller has already set `self.ModuleFactory`.
+ */
+export async function createFaceModel(
+  wasm: ArrayBuffer,
+  model: Uint8Array,
+  urls: { loader: string; wasm: string },
+): Promise<FaceModel> {
   Object.assign(self, { Module: { wasmBinary: wasm } });
   const landmarker = await FaceLandmarker.createFromOptions(
-    { wasmLoaderPath: loaderPath, wasmBinaryPath: eyeFileUrl('wasm') },
+    { wasmLoaderPath: urls.loader, wasmBinaryPath: urls.wasm },
     {
       baseOptions: { modelAssetBuffer: model, delegate: 'CPU' },
       canvas: new OffscreenCanvas(1, 1),

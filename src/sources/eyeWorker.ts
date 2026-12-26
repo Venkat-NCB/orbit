@@ -21,7 +21,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     if (data.kind === 'load') {
       // Imported here so that the guard is in place before the library's code first runs.
       const { createFaceModel } = await import('./faceModel.ts');
-      model = await createFaceModel(data.wasm, data.model, eyeFileUrl('loader'));
+      model = await createFaceModel(data.wasm, data.model, { loader: eyeFileUrl('loader'), wasm: eyeFileUrl('wasm') });
       send({ kind: 'loaded' });
     } else {
       if (!model) throw new Error('a frame came before the model was loaded');
