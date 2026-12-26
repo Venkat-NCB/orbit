@@ -14,6 +14,8 @@ export interface EyeModel {
    * Offer frames from the start: the first results are the self-test that leads to `ready`.
    */
   read(frame: ImageBitmap, t: number): Promise<FacePoints[] | null>;
+  /** Gives up on the worker, for a caller who sees that its answers are no use. */
+  moveToMainPage(): void;
   stop(): void;
   bytesDownloaded(): { transferred: number; stored: number };
 }
@@ -262,6 +264,12 @@ export function startEyeModel(
       } finally {
         mine.busy = false;
       }
+    },
+    moveToMainPage() {
+      if (attempt?.path !== 'worker') return;
+      end();
+      report({ kind: 'restarting' });
+      if (!stopped) start('main page');
     },
     stop() {
       stopped = true;

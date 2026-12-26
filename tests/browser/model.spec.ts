@@ -268,6 +268,30 @@ test('moves to the main page at once when the self-test takes too long', async (
   expect(page.workers()).toHaveLength(0);
 });
 
+test('moves to the main page once when told to, and answers null for the frame in hand', async ({ page }) => {
+  await open(page);
+  const result = await page.evaluate(async (photo) => {
+    const { watchModel, facePicture } = window.orbit;
+    const { model, statuses, untilReady } = watchModel();
+    const picture = await facePicture(photo);
+    await untilReady(picture);
+    const inHand = model.read(await createImageBitmap(picture), 1e4);
+    model.moveToMainPage();
+    const answer = await inHand;
+    for (let t = 1e4 + 1; statuses.at(-1)!.kind !== 'ready'; t++) {
+      await model.read(await createImageBitmap(picture), t);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    model.moveToMainPage();
+    return { answer, statuses: statuses.filter((s) => s.kind !== 'loading') };
+  }, PHOTO);
+  expect(result).toEqual({
+    answer: null,
+    statuses: [{ kind: 'ready', path: 'worker' }, { kind: 'restarting' }, { kind: 'ready', path: 'main page' }],
+  });
+  await expect.poll(() => page.workers().length).toBe(0);
+});
+
 test('reads one frame at a time and drops a repeated time stamp', async ({ page }) => {
   await open(page);
   const result = await page.evaluate(async (photo) => {
