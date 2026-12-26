@@ -48,10 +48,23 @@ describe('planTask', () => {
     expect(sequences.size).toBeGreaterThan(90);
   });
 
-  test('idle tasks have no prompts and a fixed length', () => {
+  test('idle tasks have a fixed length, and reading names nothing', () => {
     expect(planTask('read', 4, 1)).toMatchObject({ prompts: [], lengthMs: 120000 });
-    expect(planTask('look', 4, 1)).toMatchObject({ prompts: [], lengthMs: 60000 });
-    expect(planTask('head', 4, 1)).toMatchObject({ prompts: [], lengthMs: 120000 });
+    expect(planTask('look', 4, 1).lengthMs).toBe(60000);
+    expect(planTask('head', 4, 1).lengthMs).toBe(120000);
+  });
+
+  test.each(['look', 'head'] as const)('%s names one of the shown dots, chosen by the seed', (kind) => {
+    for (const dots of [2, 4, 6] as const) {
+      const chosen = new Set<string>();
+      for (let seed = 0; seed < 100; seed++) {
+        const { prompts } = planTask(kind, dots, seed);
+        expect(prompts).toHaveLength(1);
+        expect(planTask(kind, dots, seed).prompts).toEqual(prompts);
+        chosen.add(prompts[0]);
+      }
+      expect(chosen).toEqual(new Set(LABELS.slice(0, dots)));
+    }
   });
 });
 
@@ -107,21 +120,22 @@ describe('press task', () => {
     run.press(first, 1e6);
     expect(run.interrupt(1e6).changed).toBe(false);
     expect(run.rows()).toHaveLength(10);
-    expect(summarise(run.rows(), 'press').interrupted).toBe(false);
+    expect(summarise(run.rows(), plan).interrupted).toBe(false);
   });
 
   test('passes with 9 correct and not with 8', () => {
-    expect(summarise(play(plan, answers(9)).rows(), 'press')).toEqual(
+    expect(summarise(play(plan, answers(9)).rows(), plan)).toEqual(
       { correct: 9, wrong: 1, missed: 0, accidental: 0, interrupted: false, passes: true });
-    expect(summarise(play(plan, answers(8)).rows(), 'press').passes).toBe(false);
+    expect(summarise(play(plan, answers(8)).rows(), plan).passes).toBe(false);
   });
 
   test.each([2, 6] as const)('has no pass mark with %i dots', (dots) => {
-    expect(summarise(play(planTask('press', dots, 1), answers(10)).rows(), 'press').passes).toBeNull();
+    const plan = planTask('press', dots, 1);
+    expect(summarise(play(plan, answers(10)).rows(), plan).passes).toBeNull();
   });
 
   test('has no pass mark before the tenth prompt', () => {
-    expect(summarise(play(plan, answers(10).slice(0, 9)).rows(), 'press').passes).toBeNull();
+    expect(summarise(play(plan, answers(10).slice(0, 9)).rows(), plan).passes).toBeNull();
   });
 
   test('interrupted keeps finished rows and adds one interrupted row, even if the deadline has gone by', () => {
@@ -134,7 +148,7 @@ describe('press task', () => {
       { prompt: 1, named: first, pressed: first, outcome: 'correct', timeMs: 1000 },
       { prompt: 2, named: second, pressed: null, outcome: 'interrupted', timeMs: null },
     ]);
-    expect(summarise(run.rows(), 'press')).toEqual(
+    expect(summarise(run.rows(), plan)).toEqual(
       { correct: 1, wrong: 0, missed: 0, accidental: 0, interrupted: true, passes: null });
   });
 });
@@ -149,35 +163,47 @@ describe('idle tasks', () => {
   }
 
   test('one still phase, then live for the whole length', () => {
-    const run = createTaskRun(planTask('look', 4, 1), 0);
-    expect(run.tick(0)).toEqual({ phase: 'still', named: null, prompt: 0, changed: true });
-    expect(run.tick(2000)).toEqual({ phase: 'live', named: null, prompt: 0, changed: true });
+    const plan = planTask('look', 4, 1);
+    const [label] = plan.prompts;
+    const run = createTaskRun(plan, 0);
+    expect(run.tick(0)).toEqual({ phase: 'still', named: label, prompt: 0, changed: true });
+    expect(run.tick(2000)).toEqual({ phase: 'live', named: label, prompt: 0, changed: true });
     expect(run.tick(62000).phase).toBe('live');
     expect(run.tick(62001)).toEqual({ phase: 'done', named: null, prompt: 0, changed: true });
     expect(run.rows()).toEqual([]);
   });
 
+  test.each(['look', 'head'] as const)('a press on the label %s names is still accidental', (kind) => {
+    const plan = planTask(kind, 4, 1);
+    const [label] = plan.prompts;
+    const run = createTaskRun(plan, 0);
+    run.press(label, 3000);
+    expect(run.rows()).toEqual([{ prompt: 0, named: label, pressed: label, outcome: 'accidental', timeMs: 1000 }]);
+  });
+
   test('every live press is accidental, timed from the start of the live phase', () => {
-    const run = createTaskRun(planTask('head', 4, 1), 0);
+    const plan = planTask('head', 4, 1);
+    const [label] = plan.prompts;
+    const run = createTaskRun(plan, 0);
     run.press('Music', 1000);
     run.press('Door', 3000);
     run.press('Door', 3500);
     run.press('Music', 122001);
     expect(run.rows()).toEqual([
-      { prompt: 0, named: null, pressed: 'Door', outcome: 'accidental', timeMs: 1000 },
-      { prompt: 0, named: null, pressed: 'Door', outcome: 'accidental', timeMs: 1500 },
+      { prompt: 0, named: label, pressed: 'Door', outcome: 'accidental', timeMs: 1000 },
+      { prompt: 0, named: label, pressed: 'Door', outcome: 'accidental', timeMs: 1500 },
     ]);
     expect(run.tick(122001).phase).toBe('done');
   });
 
   test('reading passes with 1 accidental press and not with 2', () => {
-    expect(summarise(read(0).rows(), 'read').passes).toBe(true);
-    expect(summarise(read(1).rows(), 'read').passes).toBe(true);
-    expect(summarise(read(2).rows(), 'read')).toMatchObject({ accidental: 2, passes: false });
+    expect(summarise(read(0).rows(), planTask('read', 4, 1)).passes).toBe(true);
+    expect(summarise(read(1).rows(), planTask('read', 4, 1)).passes).toBe(true);
+    expect(summarise(read(2).rows(), planTask('read', 4, 1))).toMatchObject({ accidental: 2, passes: false });
   });
 
   test.each(['look', 'head'] as const)('%s has no pass mark', (kind) => {
-    expect(summarise([], kind).passes).toBeNull();
+    expect(summarise([], planTask(kind, 4, 1)).passes).toBeNull();
   });
 
   test('an interrupted read has no pass mark', () => {
@@ -185,6 +211,6 @@ describe('idle tasks', () => {
     run.interrupt(30000);
     const rows: TrialRow[] = run.rows();
     expect(rows).toEqual([{ prompt: 0, named: null, pressed: null, outcome: 'interrupted', timeMs: null }]);
-    expect(summarise(rows, 'read')).toMatchObject({ interrupted: true, passes: null });
+    expect(summarise(rows, planTask('read', 4, 1))).toMatchObject({ interrupted: true, passes: null });
   });
 });

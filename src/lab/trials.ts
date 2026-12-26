@@ -21,8 +21,12 @@ const ANSWER_MS = 10000;
 const IDLE_MS = { read: 120000, look: 60000, head: 120000 };
 
 export function planTask(kind: TaskKind, dots: 2 | 4 | 6, seed: number): TaskPlan {
-  if (kind !== 'press') return { kind, dots, prompts: [], lengthMs: IDLE_MS[kind] };
-  return { kind, dots, prompts: names(LABELS.slice(0, dots), seed), lengthMs: PROMPTS * (STILL_MS + ANSWER_MS) };
+  const labels = LABELS.slice(0, dots);
+  if (kind === 'press') {
+    return { kind, dots, prompts: names(labels, seed), lengthMs: PROMPTS * (STILL_MS + ANSWER_MS) };
+  }
+  const prompts = kind === 'read' ? [] : [labels[Math.floor(seeded(seed)() * labels.length)]];
+  return { kind, dots, prompts, lengthMs: IDLE_MS[kind] };
 }
 
 function names(labels: string[], seed: number): string[] {
@@ -120,15 +124,13 @@ export function createTaskRun(plan: TaskPlan, startedAt: number) {
   };
 }
 
-export function summarise(rows: TrialRow[], kind: TaskKind) {
+export function summarise(rows: TrialRow[], plan: TaskPlan) {
   const count = (outcome: TrialRow['outcome']) => rows.filter((row) => row.outcome === outcome).length;
   const correct = count('correct');
   const accidental = count('accidental');
   const interrupted = count('interrupted') > 0;
-  // A finished press run names every dot, so its rows show how many dots it had.
-  const fourDotRun = rows.length === PROMPTS && new Set(rows.map((row) => row.named)).size === 4;
   let passes: boolean | null = null;
-  if (!interrupted && kind === 'press' && fourDotRun) passes = correct >= 9;
-  if (!interrupted && kind === 'read') passes = accidental <= 1;
+  if (!interrupted && plan.kind === 'press' && plan.dots === 4 && rows.length === PROMPTS) passes = correct >= 9;
+  if (!interrupted && plan.kind === 'read') passes = accidental <= 1;
   return { correct, wrong: count('wrong'), missed: count('missed'), accidental, interrupted, passes };
 }
