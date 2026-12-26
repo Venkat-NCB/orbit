@@ -25,6 +25,12 @@ function face(x: number, y: number): FacePoints {
   return { points, look: {}, matrix: [] };
 }
 
+function shutEyes(): FacePoints {
+  const shut = face(0, 0);
+  for (const i of [159, 145, 386, 374]) shut.points[i] = { ...shut.points[i], y: 200 / 480 };
+  return shut;
+}
+
 /** A session with a hand-driven clock, camera and eye model. The engine, tasks and signal code are the real ones. */
 function setUp(over: Partial<SessionDeps> = {}) {
   let now = 1000;
@@ -422,10 +428,10 @@ test('dots stand still while the face is lost, and the same targets carry on', a
   const { targets } = at(s.session).task!;
   s.eyes.look = () => [];
   await s.pass(1500);
-  expect(s.session.live.get()).toMatchObject({ faceLost: true, status: 'I can’t see your face. Paused.' });
+  expect(s.session.live.get()).toMatchObject({ still: true, status: 'I can’t see your face. Paused.' });
   s.eyes.look = obedient(s);
   await s.pass(100);
-  expect(s.session.live.get().faceLost).toBe(false);
+  expect(s.session.live.get().still).toBe(false);
   expect(at(s.session).task!.targets).toBe(targets);
 });
 
@@ -434,7 +440,7 @@ test('when readings stall, the rings empty until they return', async () => {
   await inTask(s);
   s.eyes.look = () => null;
   await s.pass(1500);
-  expect(s.session.live.get()).toMatchObject({ evidence: {}, status: 'Getting the eye reader ready.' });
+  expect(s.session.live.get()).toMatchObject({ still: true, evidence: {}, status: 'Getting the eye reader ready.' });
   s.eyes.look = obedient(s);
   await s.pass(130_000, done(s));
   expect(at(s.session).runs[0].summary.interrupted).toBe(false);
@@ -534,4 +540,143 @@ test('comfort and note go into both exports, and only the results export settles
   expect(at(s.session).unexported).toBe(false);
   s.session.rate(0, 5);
   expect(at(s.session).unexported).toBe(true);
+});
+
+describe('how long the eyes were seen', () => {
+  /** The export's own numbers, checked against a replay of it. */
+  function seenIn(s: Setup) {
+    const [run] = at(s.session).runs;
+    const [recording] = parseRaw(s.session.exportRaw());
+    const again = replay(recording, recording.info.config);
+    expect(again.seen).toEqual({ share: run.info.eyesSeen, lostPrompts: run.info.faceLostPrompts });
+    return run;
+  }
+
+  for (const kind of ['press', 'read'] as const) {
+    test(`a ${kind} task with no face at all cannot be judged`, async () => {
+      const s = setUp();
+      await measured(s);
+      s.eyes.look = () => [];
+      s.session.choose({ kind });
+      s.session.startTask();
+      await s.pass(130_000, done(s));
+      const run = seenIn(s);
+      expect(run.info).toMatchObject({ eyesSeen: 0, readingsPerSecond: 0 });
+      expect(run.info.faceLostPrompts).toEqual(kind === 'press' ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : [0]);
+      expect(run.summary).toMatchObject({ passes: null, seenEnough: false });
+    });
+
+    test(`a ${kind} task with a face for part of the time gives that part`, async () => {
+      const s = setUp();
+      await measured(s);
+      let liveMs = 0;
+      const follow = obedient(s);
+      s.eyes.look = (t) => {
+        const task = at(s.session).task;
+        if (!task) return [face(0, 0)];
+        const into = t - task.targets[0].startTime;
+        liveMs = into;
+        if (kind === 'read') return into > 60_000 ? [] : [face(0, 0)];
+        // In the third prompt the face comes back after 4 seconds.
+        return task.view.prompt === 3 && into > 0 && into < 4000 ? [] : follow(t);
+      };
+      s.session.choose({ kind });
+      s.session.startTask();
+      await s.pass(130_000, done(s));
+      expect(liveMs).toBeGreaterThan(0);
+      const run = seenIn(s);
+      if (kind === 'read') {
+        expect(run.info.eyesSeen).toBeCloseTo(0.5, 2);
+        expect(run.info.faceLostPrompts).toEqual([0]);
+      } else {
+        const times = run.rows.map((row) => row.timeMs!);
+        const total = times.reduce((sum, t) => sum + t, 0);
+        expect(run.info.eyesSeen).toBeCloseTo((total - 4000) / total, 1);
+        expect(run.info.faceLostPrompts).toEqual([3]);
+      }
+      expect(run.summary.passes).toBe(run.info.eyesSeen! >= 0.8 ? true : null);
+    });
+  }
+
+  test('readings that stall do not count as sight, however good the ones that came', async () => {
+    const s = setUp();
+    await measured(s);
+    s.session.choose({ kind: 'look' });
+    // Readings come for one second in every two.
+    s.eyes.look = (t) => (t % 2000 < 1000 ? [face(0, 0)] : null);
+    s.session.startTask();
+    await s.pass(70_000, done(s));
+    expect(seenIn(s).info.eyesSeen).toBeCloseTo(0.5, 1);
+  });
+
+  test('shut eyes are not seen', async () => {
+    const s = setUp();
+    await measured(s);
+    s.session.choose({ kind: 'look' });
+    s.eyes.look = () => [shutEyes()];
+    s.session.startTask();
+    await s.pass(70_000, done(s));
+    expect(seenIn(s).info.eyesSeen).toBe(0);
+  });
+});
+
+test('a stall that empties the live rings empties them in a replay too', async () => {
+  const s = setUp();
+  await measured(s);
+  s.session.startTask();
+  await s.pass(20_000, () => Object.values(s.session.live.get().evidence).some((level) => level > 0.6));
+  // One picture is taken now, and its answer comes back 1.3 seconds later.
+  const answer = obedient(s)(s.now() + 1);
+  let answerIt = () => {};
+  const usual = s.eyes.look;
+  s.eyes.look = (() => new Promise((resolve) => (answerIt = () => resolve(answer)))) as unknown as typeof usual;
+  s.jump(1);
+  const late = s.cam.onFrame!({} as HTMLVideoElement, s.now());
+  await Promise.resolve();
+  await s.pass(1300);
+  expect(s.session.live.get()).toMatchObject({ evidence: {}, still: true });
+  s.eyes.look = usual;
+  answerIt();
+  await late;
+  await s.pass(130_000, done(s));
+  const [recording] = parseRaw(s.session.exportRaw());
+  expect(replay(recording, recording.info.config).rows).toEqual(at(s.session).runs[0].rows);
+});
+
+test('says that a button is on only when its press was counted', async () => {
+  let missed = 0;
+  // Following begins late, and a blink puts the press off: for one of these it comes just after the prompt has run out.
+  for (let blinkMs = 0; blinkMs < 400; blinkMs += FRAME_MS) {
+    const s = setUp();
+    await measured(s);
+    const follow = obedient(s);
+    s.eyes.look = (t) => {
+      const into = t - (at(s.session).task?.targets[0].startTime ?? Infinity);
+      if (into < 7700) return [face(0, 0)];
+      return into > 9300 && into <= 9300 + blinkMs ? [shutEyes()] : follow(t);
+    };
+    s.session.startTask();
+    let on = false;
+    s.session.live.subscribe(() => {
+      const { pressed, status } = s.session.live.get();
+      on ||= pressed !== null || / on\.$/.test(status);
+    });
+    await s.pass(20_000, () => at(s.session).task?.view.prompt === 2);
+    await s.pass(1500);
+    const [row] = at(s.session).task!.rows;
+    if (row.outcome === 'missed') missed += 1;
+    expect(on, `a blink of ${blinkMs} ms: ${row.outcome}`).toBe(row.outcome === 'correct');
+  }
+  expect(missed).toBeGreaterThan(0);
+});
+
+test('stopping while the permission question is open leaves Start working', async () => {
+  const s = setUp({ openCamera: (_f, _p, signal) => new Promise((resolve) => signal!.addEventListener('abort', () => resolve(null))) });
+  const asking = s.session.turnOn();
+  expect(at(s.session).camera).toBe('asking');
+  s.session.stopCamera();
+  await asking;
+  expect(at(s.session)).toMatchObject({ step: 'start', camera: 'off', model: null });
+  void s.session.turnOn();
+  expect(at(s.session).camera).toBe('asking');
 });

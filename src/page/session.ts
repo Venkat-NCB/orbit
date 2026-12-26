@@ -3,6 +3,7 @@ import { createEngine, scaledForLap, STARTING } from '../engine/engine.ts';
 import { measure, type MeasureFailure } from '../engine/measure.ts';
 import type { EngineConfig, EngineOutput, Measurement, Path, Reading, Target } from '../engine/types.ts';
 import { rawExport, resultsCsv, type Recording, type RunInfo } from '../lab/csv.ts';
+import { eyesSeen } from '../lab/seen.ts';
 import {
   createTaskRun, LABELS, planTask, STILL_MS, summarise,
   type TaskKind, type TaskPlan, type TaskView, type TrialRow,
@@ -105,7 +106,8 @@ export interface LiveState {
   evidence: Record<string, number>;
   pressed: string | null;
   closeCall: string[];
-  faceLost: boolean;
+  /** The engine is not listening, so the dots are drawn standing still. */
+  still: boolean;
   scores: ScoresShown | null;
 }
 
@@ -138,7 +140,7 @@ const sameLevels = (a: Record<string, number>, b: Record<string, number>) =>
 function usableRate(readings: Reading[]): number {
   if (readings.length < 2) return 0;
   const seconds = (readings[readings.length - 1].t - readings[0].t) / 1000;
-  return (readings.filter((r) => r.usable).length - 1) / seconds;
+  return Math.max(0, readings.filter((r) => r.usable).length - 1) / seconds;
 }
 
 interface Job {
@@ -202,7 +204,7 @@ export function createSession(deps: SessionDeps) {
     evidence: NO_LEVELS,
     pressed: null,
     closeCall: NO_CLOSE_CALL,
-    faceLost: false,
+    still: false,
     scores: null,
   });
   const hold = createStatusHold();
@@ -255,7 +257,7 @@ export function createSession(deps: SessionDeps) {
   const sayNow = () => live.set({ status: hold.reset(outsideLine(), deps.now()) });
 
   function clearLive() {
-    live.set({ evidence: NO_LEVELS, pressed: null, closeCall: NO_CLOSE_CALL, faceLost: false, scores: null });
+    live.set({ evidence: NO_LEVELS, pressed: null, closeCall: NO_CLOSE_CALL, still: false, scores: null });
   }
 
   // The camera and the eye model
@@ -521,35 +523,39 @@ export function createSession(deps: SessionDeps) {
     }
     j.readings.push(r);
     const promptBefore = state.get().task!.view.prompt;
+    const rowsBefore = j.run.rows().length;
     const out = j.engine.read(r);
     const view = out.press === null ? j.run.tick(r.t) : j.run.press(out.press, r.t);
+    // A press that comes as its prompt runs out is not counted: the prompt was missed.
+    const rows = j.run.rows();
+    const counted = rows.length > rowsBefore && rows[rows.length - 1].pressed !== null ? out.press : null;
     if (out.state === 'following') j.lastFollowed = out.leader;
 
     if (view.phase === 'done') return finish(j, r.t, null);
     if (j.plan.kind === 'press' && view.prompt !== promptBefore) {
-      j.afterPress = out.press !== null;
+      j.afterPress = counted !== null;
       issue(j, view, r.t);
     } else if (view.changed || out.press !== null) {
       showTask(j, view);
     }
-    showLive(j, view, out, r.faces);
+    showLive(j, view, out, counted, r.faces);
   }
 
-  function showLive(j: Job, view: TaskView, out: EngineOutput, faces: number) {
+  function showLive(j: Job, view: TaskView, out: EngineOutput, counted: string | null, faces: number) {
     const before = live.get();
     const close = out.state === 'close-call' ? closest(out) : NO_CLOSE_CALL;
     live.set({
       evidence: sameLevels(before.evidence, out.evidence) ? before.evidence : out.evidence,
-      pressed: out.press,
+      pressed: counted,
       closeCall: sameList(before.closeCall, close) ? before.closeCall : close,
-      faceLost: out.state === 'face-lost',
+      still: out.state === 'face-lost',
     });
     if (scoresWanted && out.t - j.scoresAt >= SCORES_MS) {
       j.scoresAt = out.t;
       const { state, leader, lead, scores, evidence, readingsPerSecond } = out;
       live.set({ scores: { state, leader, lead, scores, evidence, readingsPerSecond } });
     }
-    if (out.press !== null) return say(pressedLine(out.press));
+    if (counted !== null) return say(pressedLine(counted));
     if (view.phase === 'still' && out.state !== 'face-lost') return say(j.afterPress ? null : '');
     say(engineLine(out, { lastFollowed: j.lastFollowed, faces }));
   }
@@ -559,6 +565,7 @@ export function createSession(deps: SessionDeps) {
     j.events.push({ t, targets: [] });
     job = null;
     const rows = j.run!.rows();
+    const seen = eyesSeen(j.readings, j.events, j.plan.kind === 'press');
     const { runs } = state.get();
     const { path, rest, follow, result, radius } = j.measured;
     const run: Run = {
@@ -571,6 +578,8 @@ export function createSession(deps: SessionDeps) {
         browser: deps.browser,
         path: modelPath,
         readingsPerSecond: usableRate(j.readings),
+        eyesSeen: seen.share,
+        faceLostPrompts: seen.lostPrompts,
         lapMs: path.lapMs,
         radiusPx: radius,
         ring: j.ring,
@@ -582,7 +591,7 @@ export function createSession(deps: SessionDeps) {
       },
       plan: j.plan,
       rows,
-      summary: summarise(rows, j.plan),
+      summary: summarise(rows, j.plan, seen.share),
       interrupted,
       recording: { version: 1, path, rest, follow, readings: j.readings, events: j.events },
     };
@@ -627,7 +636,10 @@ export function createSession(deps: SessionDeps) {
     if (job?.run && !job.stalled && now - lastReading > STALLED_MS) {
       job.stalled = true;
       job.engine.setPaused(true);
+      // At the last reading's own time, because the next one may have been taken before now.
+      job.events.push({ t: Math.max(job.readings.at(-1)?.t ?? 0, job.events.at(-1)!.t), mark: 'stalled' });
       clearLive();
+      live.set({ still: true });
       say(GETTING_READY);
     }
     checkFace(now);

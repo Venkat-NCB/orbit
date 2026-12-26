@@ -2,6 +2,7 @@ import { createEngine } from '../engine/engine.ts';
 import { BLINK_OPENNESS, measure, type MeasureFailure } from '../engine/measure.ts';
 import type { EngineConfig, Measurement, Reading, Target } from '../engine/types.ts';
 import type { Recording } from './csv.ts';
+import { eyesSeen, type Seen } from './seen.ts';
 import { ANSWER_MS, IDLE_MS, type TrialRow } from './trials.ts';
 
 /** A number the file could not hold makes its reading unusable. */
@@ -82,11 +83,14 @@ function scorer(task: Recording['info']['task']) {
 export function replay(
   rec: Recording,
   config: EngineConfig,
-): { rows: TrialRow[]; cutShort: number[]; measurement: Measurement | { failed: MeasureFailure } } {
+): { rows: TrialRow[]; cutShort: number[]; seen: Seen; measurement: Measurement | { failed: MeasureFailure } } {
   const measurement = measure(rec.rest, rec.follow, rec.path, config.smoothing);
-  if ('failed' in measurement) return { rows: [], cutShort: [], measurement };
-
   const { task } = rec.info;
+  if ('failed' in measurement) {
+    return { rows: [], cutShort: [], seen: { share: null, lostPrompts: [] }, measurement };
+  }
+
+  const readings = rec.readings.map((r) => reread(r, measurement.openLevel));
   const engine = createEngine(config, measurement);
   const score = scorer(task);
   let next = 0;
@@ -99,6 +103,9 @@ export function replay(
       if ('targets' in event) {
         score.targets(event.targets, event.t);
         engine.setTargets(event.targets);
+      } else if ('mark' in event && event.mark === 'stalled') {
+        engine.setPaused(true);
+        engine.setPaused(false);
       } else if ('mark' in event) {
         score.interrupt();
         interrupted = true;
@@ -106,13 +113,13 @@ export function replay(
     }
   }
 
-  for (const r of rec.readings) {
+  for (const r of readings) {
     applyEvents(r.t);
     if (interrupted) break;
     score.reading(r.t);
-    const { press } = engine.read(reread(r, measurement.openLevel));
+    const { press } = engine.read(r);
     if (press !== null) score.press(press, r.t);
   }
   applyEvents(Infinity);
-  return { ...score.end(), measurement };
+  return { ...score.end(), seen: eyesSeen(readings, rec.events, task === 'press'), measurement };
 }

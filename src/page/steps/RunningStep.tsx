@@ -19,9 +19,9 @@ function stopped(targets: Target[], now: number): Target[] {
 
 function Dots({ task }: { task: TaskShown }) {
   const session = useSession();
-  const { evidence, pressed, closeCall, faceLost } = useLive((live) => live);
+  const { evidence, pressed, closeCall, still } = useLive((live) => live);
   const { targets, ring } = task;
-  const shown = useMemo(() => (faceLost ? stopped(targets, performance.now()) : targets), [targets, faceLost]);
+  const shown = useMemo(() => (still ? stopped(targets, performance.now()) : targets), [targets, still]);
   return shown.map((target) => (
     <Dot
       key={target.id}

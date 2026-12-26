@@ -10,6 +10,10 @@ export interface RunInfo {
   browser: string;
   path: 'worker' | 'main page' | 'none';
   readingsPerSecond: number;
+  /** The share of the time with moving dots in which the eyes could be read. */
+  eyesSeen: number | null;
+  /** The prompts in which the face was lost. A task without prompts counts as prompt 0. */
+  faceLostPrompts: number[];
   lapMs: number;
   radiusPx: number;
   ring: 'orbit' | 'label';
@@ -31,6 +35,8 @@ export interface Recording {
     | { t: number; targets: Target[] }
     | { t: number; named: string | null }
     | { t: number; mark: 'interrupted' }
+    /** Readings stopped coming after this moment, and the engine started afresh with the next one. */
+    | { t: number; mark: 'stalled' }
   )[];
 }
 
@@ -46,6 +52,7 @@ const COLUMNS: [string, (info: RunInfo, row: TrialRow | undefined) => Cell][] = 
   ['browser', (i) => i.browser],
   ['worker or main page', (i) => i.path],
   ['readings per second', (i) => i.readingsPerSecond],
+  ['share of task eyes were seen', (i) => i.eyesSeen],
   ['dots', (i) => i.dots],
   ['lap time ms', (i) => i.lapMs],
   ['orbit radius px', (i) => i.radiusPx],
@@ -63,6 +70,7 @@ const COLUMNS: [string, (info: RunInfo, row: TrialRow | undefined) => Cell][] = 
   ['pressed button', (_, r) => r?.pressed ?? null],
   ['outcome', (_, r) => r?.outcome ?? null],
   ['time to press ms', (_, r) => r?.timeMs ?? null],
+  ['face lost', (i, r) => (i.faceLostPrompts.includes(r?.prompt ?? 0) ? 'yes' : 'no')],
   ['comfort rating', (i) => i.comfort],
   ['light', (i) => i.light],
   ['note', (i) => i.note],
@@ -110,7 +118,7 @@ const isReading = (r: Loose) =>
 
 const isEvent = (e: Loose) =>
   isNumber(e.t)
-  && (listOf(e.targets, isTarget) || e.named === null || typeof e.named === 'string' || e.mark === 'interrupted');
+  && (listOf(e.targets, isTarget) || e.named === null || typeof e.named === 'string' || e.mark === 'interrupted' || e.mark === 'stalled');
 
 function isRecording(r: Loose): boolean {
   const { info } = r;

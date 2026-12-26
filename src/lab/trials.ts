@@ -126,13 +126,19 @@ export function createTaskRun(plan: TaskPlan, startedAt: number, stillMs = STILL
   };
 }
 
-export function summarise(rows: TrialRow[], plan: TaskPlan) {
+/** The least share of a task's live time in which the eyes must have been seen before the run can be judged. */
+export const SEEN_ENOUGH = 0.8;
+
+/** `seenShare` is null when no dot ever moved. */
+export function summarise(rows: TrialRow[], plan: TaskPlan, seenShare: number | null) {
   const count = (outcome: TrialRow['outcome']) => rows.filter((row) => row.outcome === outcome).length;
   const correct = count('correct');
   const accidental = count('accidental');
   const interrupted = count('interrupted') > 0;
+  const seenEnough = seenShare !== null && seenShare >= SEEN_ENOUGH;
   let passes: boolean | null = null;
   if (!interrupted && plan.kind === 'press' && plan.dots === 4 && rows.length === PROMPTS) passes = correct >= 9;
   if (!interrupted && plan.kind === 'read') passes = accidental <= 1;
-  return { correct, wrong: count('wrong'), missed: count('missed'), accidental, interrupted, passes };
+  if (!seenEnough) passes = null;
+  return { correct, wrong: count('wrong'), missed: count('missed'), accidental, interrupted, seenEnough, passes };
 }

@@ -3,7 +3,7 @@ import { Choice } from '../Choice.tsx';
 import { Heading } from '../Heading.tsx';
 import { saveFile } from '../saveFile.ts';
 import { useSession, useSessionState } from '../useSession.ts';
-import { markText, outcomeText, runTitle } from '../words.ts';
+import { faceLostText, markText, outcomeText, percent, runTitle } from '../words.ts';
 
 const COMFORT = [1, 2, 3, 4, 5];
 
@@ -21,6 +21,14 @@ export function ResultsStep() {
       <p>
         Run {chosen + 1}: {runTitle(run)}, {run.info.lapMs / 1000} seconds a lap, {light} light. {markText(run)}
       </p>
+      <dl className="numbers facts-row">
+        <dt>Eye readings a second</dt>
+        <dd>{run.info.readingsPerSecond.toFixed(0)}</dd>
+        <dt>Eyes seen while the dots moved</dt>
+        <dd>{run.info.eyesSeen === null ? 'The dots never moved' : `${percent(run.info.eyesSeen)}% of the time`}</dd>
+        <dt>Face lost</dt>
+        <dd>{faceLostText(run)}</dd>
+      </dl>
       <div className="choices">
         <Choice
           title="Comfort in this run"

@@ -8,7 +8,7 @@ const hundredths = (value: number | null | undefined) => (value === null || valu
 function Scores({ task }: { task: TaskShown }) {
   const scores = useLive((live) => live.scores);
   const { measured } = useSessionState();
-  const { correct, wrong, missed, accidental } = summarise(task.rows, task.plan);
+  const { correct, wrong, missed, accidental } = summarise(task.rows, task.plan, null);
   const counts = task.plan.kind === 'press'
     ? [['Correct', correct], ['Wrong', wrong], ['Missed', missed]]
     : [['Accidental presses', accidental]];

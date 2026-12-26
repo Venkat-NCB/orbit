@@ -1,5 +1,5 @@
 import type { MeasureFailure } from '../engine/measure.ts';
-import type { TaskKind } from '../lab/trials.ts';
+import { SEEN_ENOUGH, type TaskKind } from '../lab/trials.ts';
 import type { Run } from './session.ts';
 import { INTERRUPTED } from './statusLine.ts';
 
@@ -94,10 +94,22 @@ export function outcomeText({ plan, rows, summary, interrupted }: Pick<Run, 'pla
   return `${summary.correct} of ${plan.prompts.length} correct, ${summary.wrong} wrong, ${summary.missed} missed`;
 }
 
+/** Rounded down, so that a share just under the mark is not shown as the mark. */
+export const percent = (share: number) => Math.floor(share * 100 + 1e-9);
+
+export function faceLostText({ plan, info }: Pick<Run, 'plan' | 'info'>): string {
+  const { length } = info.faceLostPrompts;
+  if (plan.kind !== 'press') return length > 0 ? 'Yes, for a second or more' : 'No';
+  return length > 0 ? `In ${plural(length, 'prompt', 'prompts')} of ${plan.prompts.length}` : 'In no prompt';
+}
+
 /** The mark applies to a finished run in good light by a person. */
 export function markText({ plan, summary, info }: Pick<Run, 'plan' | 'summary' | 'info'>): string {
   if (info.source === 'synthetic') return 'Synthetic signal, so this run says nothing about any person.';
   if (summary.interrupted) return 'An interrupted run is not held to the mark.';
+  if (!summary.seenEnough) {
+    return `Your eyes were seen for ${percent(info.eyesSeen ?? 0)}% of the task, which is not long enough to judge this run: it takes ${percent(SEEN_ENOUGH)}%. More light, and keeping your whole face in view, may help.`;
+  }
   if (summary.passes === null) return 'This task has no pass mark.';
   if (info.light !== 'good') return 'The pass mark is for good light, so this run is reported beside it.';
   const mark = plan.kind === 'press' ? 'at least 9 of 10 correct' : 'no more than 1 accidental press';

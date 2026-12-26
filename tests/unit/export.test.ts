@@ -33,6 +33,8 @@ const info: RunInfo = {
   browser: 'Test browser 1',
   path: 'none',
   readingsPerSecond: 30,
+  eyesSeen: 0.95,
+  faceLostPrompts: [2],
   lapMs: LAP,
   radiusPx: 90,
   ring: 'orbit',
@@ -158,6 +160,7 @@ describe('synthetic results CSV', () => {
       browser: 'Test browser 1',
       'worker or main page': 'none',
       'readings per second': '30',
+      'share of task eyes were seen': '0.95',
       dots: '4',
       'lap time ms': '3000',
       'orbit radius px': '90',
@@ -175,10 +178,19 @@ describe('synthetic results CSV', () => {
       'pressed button': 'Lights',
       outcome: 'wrong',
       'time to press ms': '1500',
+      'face lost': 'no',
       'comfort rating': '4',
       light: 'good',
       note: '',
     });
+  });
+
+  it('synthetic: says on each prompt whether the face was lost, and on a run with no presses too', () => {
+    const rows = records(resultsCsv([
+      { info, rows: [row, { ...row, prompt: 2 }] },
+      { info: { ...info, task: 'read', faceLostPrompts: [0] }, rows: [] },
+    ]));
+    expect(rows.map((r) => r['face lost'])).toEqual(['no', 'yes', 'yes']);
   });
 
   it('synthetic: still exports a read task with no presses, as one row with no outcome', () => {
@@ -357,6 +369,6 @@ describe('synthetic replay', () => {
 
   it('synthetic: a recording that cannot be measured gives the reason and no rows', () => {
     const result = replay({ ...press.rec, rest: [] }, STARTING);
-    expect(result).toEqual({ rows: [], cutShort: [], measurement: { failed: 'too-few-readings' } });
+    expect(result).toMatchObject({ rows: [], cutShort: [], measurement: { failed: 'too-few-readings' } });
   });
 });

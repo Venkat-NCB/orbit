@@ -36,12 +36,12 @@ test('the passage is long enough for two minutes and never speaks of Orbit', () 
 
 describe('what a run is said to have shown', () => {
   const row = (outcome: TrialRow['outcome']): TrialRow => ({ prompt: 1, named: null, pressed: null, outcome, timeMs: null });
-  const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string } = {}) => {
+  const run = (kind: TaskKind, outcomes: TrialRow['outcome'][], over: { source?: string; light?: string; eyesSeen?: number } = {}) => {
     const plan = planTask(kind, 4, 1);
     const rows = outcomes.map(row);
     const interrupted = outcomes.includes('interrupted') ? 'hidden' : null;
-    const info = { source: 'eyes', light: 'good', ...over };
-    return { plan, rows, summary: summarise(rows, plan), interrupted, info } as unknown as Run;
+    const info = { source: 'eyes', light: 'good', eyesSeen: 1, faceLostPrompts: [], ...over };
+    return { plan, rows, summary: summarise(rows, plan, info.eyesSeen), interrupted, info } as unknown as Run;
   };
   const nine = [...Array<'correct'>(9).fill('correct'), 'missed'] as const;
 
@@ -61,6 +61,15 @@ describe('what a run is said to have shown', () => {
     const r = run('press', ['correct', 'interrupted']);
     expect(outcomeText(r)).toBe('Interrupted: the tab was hidden. 1 of 10 prompts were finished before that.');
     expect(markText(r)).toBe('An interrupted run is not held to the mark.');
+  });
+
+  test('a run without enough sight of the eyes gives the share and what may help, and no verdict', () => {
+    for (const kind of ['press', 'read', 'look'] as const) {
+      const text = markText(run(kind, kind === 'press' ? [...nine] : [], { eyesSeen: 0.799 }));
+      expect(text).toBe(
+        'Your eyes were seen for 79% of the task, which is not long enough to judge this run: it takes 80%. More light, and keeping your whole face in view, may help.',
+      );
+    }
   });
 
   test('poor light and synthetic runs are not held to the mark', () => {
