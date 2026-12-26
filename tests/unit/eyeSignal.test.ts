@@ -136,6 +136,13 @@ describe('toReading', () => {
     expect(toReading([face(pixels())], 1000, { width: 0, height: 0 }, 0.3)).toStrictEqual(unusable(1));
   });
 
+  it('never calls an unusable reading a blink, even with the lids closed', () => {
+    const shut = pixels(0, 0, 1);
+    expect(read(shut, WIDE, 0.3).blink).toBe(true);
+    expect(read({ ...shut, 468: { x: NaN, y: 240 } }, WIDE, 0.3)).toMatchObject({ usable: false, blink: false });
+    expect(toReading([], 1000, WIDE, 0.3)).toMatchObject({ usable: false, blink: false });
+  });
+
   const column = (yaw: number, pitch: number, scale: number) => {
     const [a, b] = [(yaw * Math.PI) / 180, (pitch * Math.PI) / 180];
     // Column-major: turn about the upright axis after tipping about the sideways one.
