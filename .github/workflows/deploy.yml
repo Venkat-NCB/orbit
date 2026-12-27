@@ -1,0 +1,131 @@
+name: Test and publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Runs on main take turns, and one under way is never cancelled. While it runs only the newest waits: a newer run
+# cancels an older one that was still waiting. This doesn't stop an old commit from being published over a newer one:
+# running an old run on main again does that.
+# A newer push to a pull request cancels that pull request's older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# One number for every file of the build and its content, compared each time the build changes hands.
+env:
+  FINGERPRINT: (cd dist && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d ' ' -f 1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      fingerprint: ${{ steps.built.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build
+        run: npm run build
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+      - run: npm run scan
+      - name: Note what was built
+        id: built
+        run: echo "fingerprint=$(eval "$FINGERPRINT")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          include-hidden-files: true
+          # When everything is run again, the new build takes the place of the old one.
+          overwrite: true
+
+  # Each engine has a machine to itself, because Firefox and WebKit draw WebGL in software.
+  test:
+    needs: build
+    name: test (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    env:
+      BUILT: ${{ needs.build.outputs.fingerprint }}
+      # Firefox needs a window for WebGL, so it gets a screen that is not real. The others run without a window.
+      SCREEN: ${{ matrix.engine == 'firefox' && 'xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Check that this is the build that was made
+        run: test "$(eval "$FINGERPRINT")" = "$BUILT"
+      - name: Browser tests
+        id: browser
+        run: eval "$SCREEN npm run test:browser -- --project=${{ matrix.engine }} --reporter=list,html,json"
+        env:
+          ORBIT_BUILT: 1
+          ORBIT_FIREFOX_WINDOW: 1
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/report.json
+      - name: Summary of the browser tests
+        if: ${{ !cancelled() && steps.browser.outcome != 'skipped' }}
+        run: node scripts/test-summary.mjs test-results/report.json ${{ matrix.engine }}
+      - name: Keep the test report
+        if: ${{ failure() && steps.browser.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: playwright-report/
+      - name: Check that the tests left the build as it was
+        run: test "$(eval "$FINGERPRINT")" = "$BUILT"
+
+  publish:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # What goes public is what was tested: the same upload, with the same fingerprint.
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Check that this is the build that was tested
+        run: test "$(eval "$FINGERPRINT")" = "$BUILT"
+        env:
+          BUILT: ${{ needs.build.outputs.fingerprint }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: dist
+      - uses: actions/configure-pages@v6
+      - id: deployment
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

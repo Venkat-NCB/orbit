@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.superpowers/
+.worktrees/
+public/mediapipe/
+test-results/
+playwright-report/
+*.tsbuildinfo
